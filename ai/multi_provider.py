@@ -46,6 +46,15 @@ def _root_url(base_url: str) -> str:
     return clean
 
 
+def _v1_url(base_url: str) -> str:
+    clean = (base_url or "").strip().rstrip("/")
+    if not clean:
+        return ""
+    if clean.endswith("/v1"):
+        return clean
+    return clean + "/v1"
+
+
 class OpenAICompatibleProvider:
     def generate(
         self,
@@ -60,7 +69,7 @@ class OpenAICompatibleProvider:
         extra_payload: Optional[Dict] = None,
         task_type: str = "",
     ) -> Tuple[str, str]:
-        url = base_url.rstrip("/") + "/chat/completions"
+        url = _v1_url(base_url) + "/chat/completions"
         req_id = uuid.uuid4().hex[:12]
         headers = {
             "Content-Type": "application/json",
@@ -70,7 +79,7 @@ class OpenAICompatibleProvider:
             headers["Authorization"] = f"Bearer {api_key.strip()}"
 
         env_timeout = float(os.environ.get("ARIA_API_TIMEOUT", "90") or "90")
-        read_timeout = timeout_sec if timeout_sec is not None else (120.0 if _is_local_url(base_url) else min(180.0, env_timeout))
+        read_timeout = timeout_sec if timeout_sec is not None else (120.0 if _is_local_url(base_url) else min(45.0, env_timeout))
         req_timeout = (6.0, read_timeout)
 
         payload: Dict = {
@@ -152,7 +161,7 @@ class OpenAICompatibleProvider:
         task_type: str = "",
     ):
         """Yields live text chunks from an OpenAI-compatible SSE endpoint."""
-        url = base_url.rstrip("/") + "/chat/completions"
+        url = _v1_url(base_url) + "/chat/completions"
         req_id = uuid.uuid4().hex[:12]
         headers = {
             "Content-Type": "application/json",
@@ -171,7 +180,7 @@ class OpenAICompatibleProvider:
         if task_type:
             payload["task_type"] = task_type
 
-        with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=(6.0, env_timeout)) as resp:
+        with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=(5.0, min(35.0, env_timeout))) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(redact_secrets(f"Stream HTTP {resp.status_code}: {resp.text[:200]}"))
             for raw_line in resp.iter_lines(decode_unicode=True):
@@ -206,7 +215,7 @@ class OpenAICompatibleProvider:
                 "error": "Cloudflare API URL not configured.",
             }
         root = _root_url(base_url)
-        v1 = base_url.rstrip("/")
+        v1 = _v1_url(base_url)
         t0 = time.monotonic()
         health_ok = False
         auth_ok = False

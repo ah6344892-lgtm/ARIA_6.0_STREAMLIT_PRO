@@ -436,7 +436,7 @@ def _run_chat_turn(prompt_text: str):
                 ]
                 for m in st.session_state.chat_history[-8:]:
                     hist_msgs.append({"role": m["role"], "content": m["content"]})
-                reply = st.write_stream(
+                streamed = st.write_stream(
                     stream_cli.stream_chat_completion(
                         base_url=cf_url_cfg,
                         api_key=cf_key_cfg,
@@ -445,9 +445,18 @@ def _run_chat_turn(prompt_text: str):
                         task_type=task_type,
                     )
                 )
-                model_used = f"Cloudflare Stream ({task_type})"
-            except Exception:
+                reply = str(streamed or "").strip()
+                if not reply:
+                    can_stream = False
+                else:
+                    model_used = f"Cloudflare Stream ({task_type})"
+            except Exception as stream_exc:
                 can_stream = False
+                if "401" in str(stream_exc) or "Unauthorized" in str(stream_exc):
+                    reply = f"Boss, Cloudflare API key authentication fail hui: {stream_exc}"
+                    st.error(reply)
+                    can_stream = True
+                    model_used = "auth_error"
 
         if not can_stream:
             with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
