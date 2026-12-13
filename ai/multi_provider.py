@@ -1,3 +1,4 @@
+import os
 """
 ai/multi_provider.py
 Thread-safe OpenAI-Compatible Provider (local llama-server, Ollama, LM Studio, Groq, OpenAI, DeepSeek).
@@ -45,7 +46,8 @@ class OpenAICompatibleProvider:
         if api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
 
-        effective_timeout = timeout_sec if timeout_sec is not None else (120.0 if _is_local_url(base_url) else 45.0)
+        env_timeout = float(os.environ.get("ARIA_API_TIMEOUT", "180") or "180")
+        effective_timeout = timeout_sec if timeout_sec is not None else (120.0 if _is_local_url(base_url) else env_timeout)
 
         payload: Dict = {
             "model": model_name,
@@ -59,7 +61,15 @@ class OpenAICompatibleProvider:
         if extra_payload:
             payload.update(extra_payload)
 
-        resp = _SESSION.post(url, json=payload, headers=headers, timeout=effective_timeout)
+        try:
+            resp = _SESSION.post(url, json=payload, headers=headers, timeout=effective_timeout)
+        except requests.exceptions.Timeout:
+            if not _is_local_url(base_url) and model_name != "llama-3.3-70b":
+                payload["model"] = "llama-3.3-70b"
+                resp = _SESSION.post(url, json=payload, headers=headers, timeout=effective_timeout)
+                model_name = "llama-3.3-70b"
+            else:
+                raise
         if resp.status_code != 200:
             raise RuntimeError(f"Provider HTTP {resp.status_code}: {resp.text[:240]}")
         data = resp.json()

@@ -4,7 +4,9 @@ ARIA 6.0 PRO — Modern, Simple & Powerful Streamlit AI & Video Studio.
 """
 
 import os
+import io
 import tempfile
+import zipfile
 
 import streamlit as st
 
@@ -128,6 +130,7 @@ def init_studio_services():
     if gem_key:
         updates["gemini_api_key"] = gem_key
     settings.update_many(updates)
+    os.environ["ARIA_API_TIMEOUT"] = str(settings.get("api_timeout_sec", "180") or "180")
 
     convs = ConversationStore(db=db)
     memory = MemoryManager(db=db)
@@ -358,10 +361,10 @@ elif nav_page == "🎬 Video Studio":
     st.markdown("#### 1. Video Topic likhein")
     v_prompt = st.text_area(
         "Topic / Script Prompt",
-        value="5 mind-blowing AI facts in 2026 that will change your life",
+        value="",
         height=95,
         label_visibility="collapsed",
-        placeholder="Example: Space ke 5 hairat-angez facts Urdu/English mein...",
+        placeholder="Example: 5 mind-blowing AI facts in 2026, ya apna koi bhi topic Urdu/English mein likhein...",
     )
 
     st.markdown("#### 2. Format Preset chunein")
@@ -402,6 +405,9 @@ elif nav_page == "🎬 Video Studio":
         v_fps = rc2.selectbox("Frame Rate", [24, 30], index=0, format_func=lambda x: f"{x} FPS")
 
     if st.button("🚀 Generate HD Video", type="primary", use_container_width=True):
+        if not v_prompt.strip():
+            st.warning("Pehle video ka topic ya script prompt likhein.")
+            st.stop()
         prog_bar = st.progress(0)
         log_box = st.empty()
         logs = []
@@ -548,17 +554,43 @@ elif nav_page == "💻 Coder & Tools":
             ["Auto (Detect from Prompt)", "Python", "HTML / CSS / JS", "PHP / Laravel", "JavaScript", "TypeScript", "Bash", "SQL"],
             index=0,
         )
-        code_prompt = st.text_area(
-            "Kya code likhwana hai?",
-            height=130,
-            placeholder="e.g. Modern landing page in HTML/CSS/JS, or FastAPI image resizer in Python...",
+        uploaded_code_files = st.file_uploader(
+            "Optional: Apni Project Files ya .ZIP upload karein (Audit / Fix / Upgrade ke liye)",
+            type=["html", "css", "js", "ts", "jsx", "tsx", "py", "php", "json", "sql", "md", "txt", "zip"],
+            accept_multiple_files=True,
         )
-        if st.button("⚡ Generate Code", type="primary"):
+        code_prompt = st.text_area(
+            "Kya code likhwana ya fix karwana hai?",
+            height=140,
+            placeholder="e.g. Modern shopping website in HTML/CSS/JS, ya upload ki gayi files ko audit aur fix karein...",
+        )
+        if st.button("⚡ Generate / Audit Code", type="primary"):
             if not code_prompt.strip():
                 st.warning("Pehle coding prompt likhein.")
             else:
-                with st.spinner("Code generate ho raha hai..."):
-                    cres = dev_assist.generate_code(prompt=code_prompt, language=code_lang, gemini_client=client)
+                full_code_prompt = code_prompt.strip()
+                if uploaded_code_files:
+                    file_chunks = []
+                    for uf in uploaded_code_files:
+                        raw_bytes = uf.read()
+                        if uf.name.lower().endswith(".zip"):
+                            try:
+                                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                                    for zname in zf.namelist()[:20]:
+                                        if zname.endswith("/") or zname.startswith("__MACOSX"):
+                                            continue
+                                        if any(zname.lower().endswith(ext) for ext in (".html", ".css", ".js", ".ts", ".py", ".php", ".json", ".sql", ".md")):
+                                            txt = zf.read(zname).decode("utf-8", errors="replace")[:8000]
+                                            file_chunks.append(f"=== FILE: {zname} ===\n{txt}")
+                            except Exception:
+                                pass
+                        else:
+                            txt = raw_bytes.decode("utf-8", errors="replace")[:12000]
+                            file_chunks.append(f"=== FILE: {uf.name} ===\n{txt}")
+                    if file_chunks:
+                        full_code_prompt += "\n\nPROJECT FILES CONTEXT:\n" + "\n\n".join(file_chunks)[:28000]
+                with st.spinner("Code generate / audit ho raha hai..."):
+                    cres = dev_assist.generate_code(prompt=full_code_prompt, language=code_lang, gemini_client=client)
                 if cres.get("ok"):
                     det_lang = cres.get("language", "text")
                     ext = cres.get("ext", "txt")
@@ -585,7 +617,7 @@ elif nav_page == "💻 Coder & Tools":
                     st.download_button("⬇️ Download Report (.md)", data=rres["summary"], file_name="research_report.md")
 
     with t_weather:
-        w_city = st.text_input("City Name", value="Taunsa, Pakistan")
+        w_city = st.text_input("City Name", value=settings.get("default_city", "Taunsa, Pakistan"))
         if st.button("🌤️ Check Live Weather", type="primary"):
             w = fetch_weather(w_city)
             st.info(w.get("summary", str(w)))
@@ -628,8 +660,12 @@ elif nav_page == "⚙️ Brain & Settings":
         )
         gem_key = st.text_input("Optional Gemini API Key", value=settings.get("gemini_api_key", ""), type="password")
         gem_model = st.text_input("Gemini Model", value=settings.get("gemini_model", "gemini-2.5-flash"))
+        cur_timeout = int(float(settings.get("api_timeout_sec", "180") or "180"))
+        api_timeout = st.slider("API Timeout (seconds)", min_value=45, max_value=300, value=max(45, min(300, cur_timeout)), step=15)
+        def_city = st.text_input("Default Weather City", value=settings.get("default_city", "Taunsa, Pakistan"))
 
         if st.button("💾 Save Settings", type="primary", use_container_width=True):
+            os.environ["ARIA_API_TIMEOUT"] = str(api_timeout)
             settings.update_many(
                 {
                     "ai_brain_mode": brain_mode,
@@ -638,6 +674,8 @@ elif nav_page == "⚙️ Brain & Settings":
                     "secondary_llm_key": cf_key.strip(),
                     "gemini_api_key": gem_key.strip(),
                     "gemini_model": gem_model.strip() or "gemini-2.5-flash",
+                    "api_timeout_sec": str(api_timeout),
+                    "default_city": def_city.strip() or "Taunsa, Pakistan",
                 }
             )
             st.success("Settings saved!")
