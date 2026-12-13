@@ -8,33 +8,16 @@ Codex AI Video Engine, Pro DevAssistant, Deep Research, Multitask Status, and 4-
 
 from typing import Dict, List, Optional, Tuple
 
-try:
-    from applications.browser.browser_adapter import BrowserController
-except ImportError:
-    class BrowserController:
-        def __init__(self, *args, **kwargs): pass
-
-try:
-    from applications.capcut.capcut_adapter import CapCutController
-except ImportError:
-    class CapCutController:
-        def __init__(self, *args, **kwargs): pass
-
-try:
-    from computer import app_manager, keyboard_control, mouse_control, ui_automation, clipboard_tool
-    from computer.screen_capture import map_image_to_desktop
-except ImportError:
-    app_manager = keyboard_control = mouse_control = ui_automation = clipboard_tool = None
-    def map_image_to_desktop(*args, **kwargs): return (0, 0)
-
+from applications.browser.browser_adapter import BrowserController
+from applications.capcut.capcut_adapter import CapCutController
+from computer import app_manager, keyboard_control, mouse_control, ui_automation
 from computer.app_adapters import resolve_adapter
+from computer.screen_capture import map_image_to_desktop
+from computer import clipboard_tool
 from core.plugin_loader import PluginManager
 from core.undo_manager import UndoManager
 from research.weather_tool import get_weather
-try:
-    from safety.action_validator import validate_action
-except ImportError:
-    def validate_action(*args, **kwargs): return (True, "ok")
+from safety.action_validator import validate_action
 
 
 class ActionExecutor:

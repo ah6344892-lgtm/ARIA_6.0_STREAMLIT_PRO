@@ -7,36 +7,12 @@ Orchestrates the end-to-end ARIA 6.0 Pro Video Studio pipeline:
 - Per-scene parallel TTS voiceover + ambient music bed + ASS/SRT captions + strict FFprobe verification
 """
 
-import importlib.util
 import json
 import os
 import shutil
-import threading
 import uuid
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
-
-from utils.env_mode import get_runtime_profile
-
-QUALITY_PRESETS: Dict[str, Dict] = {
-    "economy": {"label": "Economy (480p Fast)", "short": (480, 854), "long": (854, 480), "fps": 20, "crf": 26},
-    "balanced": {"label": "Balanced (720p HD)", "short": (720, 1280), "long": (1280, 720), "fps": 24, "crf": 22},
-    "high_quality": {"label": "High Quality (1080p Full HD)", "short": (1080, 1920), "long": (1920, 1080), "fps": 30, "crf": 18},
-}
-_PRESET_ALIASES = {
-    "480p_turbo": "economy",
-    "720p_fast": "balanced",
-    "1080p_hd": "high_quality",
-}
-_RENDER_LOCK = threading.Lock()
-_ACTIVE_RENDERS = 0
-
-
-def resolve_quality_preset(preset_name: str, aspect_ratio: str = "9:16") -> Dict:
-    key = _PRESET_ALIASES.get((preset_name or "").strip().lower(), (preset_name or "balanced").strip().lower())
-    cfg = QUALITY_PRESETS.get(key, QUALITY_PRESETS["balanced"])
-    res = cfg["short"] if aspect_ratio == "9:16" else cfg["long"]
-    return {"key": key, "resolution": res, "fps": cfg["fps"], "crf": cfg["crf"], "label": cfg["label"]}
 
 from video_studio.ai_coder_video_engine import render_ai_codex_video
 from video_studio.html_video_engine import render_html_studio_video
@@ -84,57 +60,6 @@ class VideoStudioEngine:
         custom_code: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict:
-        global _ACTIVE_RENDERS
-        max_conc = get_runtime_profile().max_concurrent_renders
-        with _RENDER_LOCK:
-            if _ACTIVE_RENDERS >= max_conc:
-                return {
-                    "ok": False,
-                    "status": "BUSY",
-                    "project_id": "",
-                    "message": f"Render queue busy ({_ACTIVE_RENDERS}/{max_conc} active). Please wait for the current render to finish.",
-                }
-            _ACTIVE_RENDERS += 1
-        try:
-            return self._run_project_inner(
-                prompt=prompt,
-                on_progress=on_progress,
-                burn_captions=burn_captions,
-                include_music=include_music,
-                fetch_web_media=fetch_web_media,
-                voice_override=voice_override,
-                quality_preset=quality_preset,
-                custom_title=custom_title,
-                format_override=format_override,
-                render_mode=render_mode,
-                theme_name=theme_name,
-                fps=fps,
-                reference_url=reference_url,
-                custom_code=custom_code,
-                cancel_check=cancel_check,
-            )
-        finally:
-            with _RENDER_LOCK:
-                _ACTIVE_RENDERS = max(0, _ACTIVE_RENDERS - 1)
-
-    def _run_project_inner(
-        self,
-        prompt: str,
-        on_progress: Optional[Callable[[str], None]] = None,
-        burn_captions: bool = True,
-        include_music: bool = True,
-        fetch_web_media: bool = True,
-        voice_override: Optional[str] = None,
-        quality_preset: str = "720p_fast",
-        custom_title: str = "",
-        format_override: str = "auto",
-        render_mode: Optional[str] = None,
-        theme_name: str = "auto",
-        fps: int = 24,
-        reference_url: str = "",
-        custom_code: Optional[str] = None,
-        cancel_check: Optional[Callable[[], bool]] = None,
-    ) -> Dict:
         if not render_mode:
             render_mode = "html_studio"
         chosen_voice = voice_override or str(self.settings.get("video_tts_voice", "auto") or "auto")
@@ -144,13 +69,12 @@ class VideoStudioEngine:
             eff_prompt = f"{prompt} — Reference Inspiration: {ref_info['title']} ({' '.join(ref_info.get('keywords', []))})"
         variation_seed = int.from_bytes(os.urandom(2), "big")
         spec = parse_video_request(eff_prompt, custom_title=custom_title, format_override=format_override, voice_override=chosen_voice)
-        profile = get_runtime_profile()
-        preset_cfg = resolve_quality_preset(quality_preset, spec.aspect_ratio)
-        spec.resolution = preset_cfg["resolution"]
-        if fps == 24 and preset_cfg["fps"] != 24:
-            fps = preset_cfg["fps"]
-        if profile.is_cloud and preset_cfg["key"] == "high_quality":
-            fps = min(fps, 24)
+        if quality_preset == "480p_turbo":
+            spec.resolution = (480, 854) if spec.aspect_ratio == "9:16" else (854, 480)
+        elif quality_preset == "720p_fast":
+            spec.resolution = (720, 1280) if spec.aspect_ratio == "9:16" else (1280, 720)
+        elif quality_preset == "1080p_hd":
+            spec.resolution = (1080, 1920) if spec.aspect_ratio == "9:16" else (1920, 1080)
 
         dynamic_theme = synthesize_dynamic_theme(
             prompt=eff_prompt,
@@ -519,15 +443,3 @@ class VideoStudioEngine:
     def list_projects(self, limit: int = 25) -> List[Dict]:
         rows = self.db.fetch_all("SELECT * FROM video_projects ORDER BY created_at DESC LIMIT ?", (limit,))
         return [dict(r) for r in rows]
-
-    @staticmethod
-    def get_studio_status() -> Dict:
-        profile = get_runtime_profile()
-        has_pw = importlib.util.find_spec("playwright") is not None
-        return {
-            "environment": profile.mode,
-            "active_renders": _ACTIVE_RENDERS,
-            "max_concurrent_renders": profile.max_concurrent_renders,
-            "presets": list(QUALITY_PRESETS.keys()),
-            "playwright_available": has_pw,
-        }
