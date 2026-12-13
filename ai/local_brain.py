@@ -20,8 +20,22 @@ from typing import Callable, Dict, Optional, Tuple
 import requests
 
 LOCAL_BRAIN_CATALOG: Dict[str, Dict[str, str]] = {
+    "qwen2.5-3b": {
+        "label": "Qwen2.5 3B Instruct (~2.1 GB — Best Built-in Urdu + Chat)",
+        "repo_id": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+        "filename": "qwen2.5-3b-instruct-q4_k_m.gguf",
+        "url": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
+        "size_hint": "2.1 GB",
+    },
+    "qwen2.5-coder-3b": {
+        "label": "Qwen2.5-Coder 3B (~2.1 GB — Pro Built-in Coding)",
+        "repo_id": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+        "filename": "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        "url": "https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/resolve/main/qwen2.5-coder-3b-instruct-q4_k_m.gguf",
+        "size_hint": "2.1 GB",
+    },
     "qwen2.5-1.5b": {
-        "label": "Qwen2.5 1.5B Instruct (Built-in ~1.0 GB — Roman Urdu + Chat)",
+        "label": "Qwen2.5 1.5B Instruct (~1.0 GB — Light & Fast)",
         "repo_id": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
         "filename": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
         "url": "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",

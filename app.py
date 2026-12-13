@@ -6,12 +6,14 @@ ARIA 6.0 PRO — Modern, Simple & Powerful Streamlit AI & Video Studio.
 import os
 import io
 import tempfile
+import uuid
 import zipfile
 
 import streamlit as st
 
 from ai.gemini_client import GeminiClient
 from ai.local_brain import LOCAL_BRAIN_CATALOG, get_local_brain
+from ai.multi_provider import OpenAICompatibleProvider
 from core.agent_core import AriaBrain
 from core.memory_manager import MemoryManager
 from dev_assistant.dev_assistant import DevAssistant
@@ -161,6 +163,12 @@ research_agent: WebResearchAgent = svc["research"]
 dev_assist: DevAssistant = svc["dev"]
 active_label = client.get_active_backend_label()
 
+if "session_id" not in st.session_state:
+    st.session_state.session_id = uuid.uuid4().hex[:12]
+_user_vid_dir = os.path.join("data", "videos", st.session_state.session_id)
+os.makedirs(_user_vid_dir, exist_ok=True)
+settings.set("video_output_dir", _user_vid_dir)
+
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = [
         {
@@ -228,18 +236,48 @@ def _run_chat_turn(prompt_text: str):
         st.markdown(prompt_text)
 
     with st.chat_message("assistant"):
-        with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
-            try:
-                res = brain.think(user_message=prompt_text)
-                reply = res.get("reply", "Ji Boss!")
-                steps = res.get("steps") or []
-                model_used = res.get("model_used", active_label)
-            except Exception as exc:
-                reply = f"Boss, AI error aaya: {exc}"
-                steps = []
-                model_used = "error"
+        low_p = prompt_text.lower()
+        needs_tools = any(k in low_p for k in ("video", "reel", "short", "mausam", "weather", "research", "search", "news"))
+        cf_url_now = settings.get("secondary_llm_url", "")
+        cf_key_now = settings.get("secondary_llm_key", "")
+        can_stream = (not needs_tools) and bool(cf_url_now) and settings.get("ai_brain_mode", "auto") in ("auto", "cloudflare")
 
-        st.markdown(reply)
+        reply = ""
+        steps = []
+        model_used = active_label
+
+        if can_stream:
+            try:
+                stream_cli = OpenAICompatibleProvider()
+                hist_msgs = [
+                    {"role": "system", "content": "You are ARIA 6.0 Pro, a smart, helpful Pakistani AI assistant. Reply in the user's language (natural Pakistani Roman Urdu if they use Roman Urdu)."}
+                ]
+                for m in st.session_state.chat_history[-8:]:
+                    hist_msgs.append({"role": m["role"], "content": m["content"]})
+                reply = st.write_stream(
+                    stream_cli.stream_chat_completion(
+                        base_url=cf_url_now,
+                        api_key=cf_key_now,
+                        model_name=settings.get("secondary_llm_model", "auto") or "auto",
+                        messages=hist_msgs,
+                    )
+                )
+                model_used = f"Cloudflare Live Stream ({settings.get('secondary_llm_model', 'auto') or 'auto'})"
+            except Exception:
+                can_stream = False
+
+        if not can_stream:
+            with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
+                try:
+                    res = brain.think(user_message=prompt_text)
+                    reply = res.get("reply", "Ji Boss!")
+                    steps = res.get("steps") or []
+                    model_used = res.get("model_used", active_label)
+                except Exception as exc:
+                    reply = f"Boss, AI error aaya: {exc}"
+                    steps = []
+                    model_used = "error"
+            st.markdown(reply)
         st.caption(f"Engine: `{model_used}`")
         extra_video = ""
 
@@ -652,7 +690,11 @@ elif nav_page == "⚙️ Brain & Settings":
             "Cloudflare Worker URL (/v1)",
             value=settings.get("secondary_llm_url", "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1"),
         )
-        cf_model = st.text_input("Cloudflare Model", value=settings.get("secondary_llm_model", "auto") or "auto")
+        cf_models_list = ["auto", "qwen-2.5-72b", "qwen-2.5-coder-32b", "llama-3.3-70b", "llama-4-scout-17b", "qwq-32b"]
+        cur_cfm = settings.get("secondary_llm_model", "auto") or "auto"
+        if cur_cfm not in cf_models_list:
+            cf_models_list.append(cur_cfm)
+        cf_model = st.selectbox("Cloudflare Brain Model", options=cf_models_list, index=cf_models_list.index(cur_cfm))
         cf_key = st.text_input(
             "ARIA_API_KEY (Cloudflare Secret)",
             value=settings.get("secondary_llm_key", ""),

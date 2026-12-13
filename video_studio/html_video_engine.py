@@ -12,7 +12,11 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import threading
 import time
+
+_RENDER_SEMAPHORE = threading.BoundedSemaphore(2)
 from typing import Callable, Dict, List, Optional, Tuple
 
 from video_studio.dynamic_theme import synthesize_dynamic_theme
@@ -661,14 +665,51 @@ def render_html_studio_video(
 
     total_dur = max(2.0, sum(max(2.0, float(sc.get("duration_sec", 4.5))) for sc in scenes))
     total_frames = max(24, int(round(total_dur * fps)))
-    frames_dir = os.path.join(work_dir, "frames")
-    os.makedirs(frames_dir, exist_ok=True)
-
     w, h = resolution
     chromium_exe = _find_chromium_executable()
+    has_audio = bool(audio_path and os.path.exists(audio_path))
 
-    def _capture_frames(target_html_path: str) -> Tuple[bool, str]:
+    def _build_ffmpeg_pipe_cmd() -> List[str]:
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "image2pipe",
+            "-vcodec", "mjpeg",
+            "-framerate", str(fps),
+            "-i", "-",
+        ]
+        if has_audio:
+            cmd.extend(["-i", audio_path])
+        if burn_captions and ass_path and os.path.exists(ass_path):
+            escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+            cmd.extend(["-vf", f"ass='{escaped_ass}'"])
+        cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+        if has_audio:
+            cmd.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
+        cmd.extend(["-movflags", "+faststart", output_mp4_path])
+        return cmd
+
+    def _capture_and_pipe(target_html_path: str) -> Tuple[bool, str]:
+        acquired = _RENDER_SEMAPHORE.acquire(timeout=0.5)
+        if not acquired:
+            _prog("Multi-user render queue mein hain — apki bari aa rahi hai...")
+            acquired = _RENDER_SEMAPHORE.acquire(timeout=180.0)
+            if not acquired:
+                return False, "Render queue busy — please try again in a moment."
         try:
+            return _capture_and_pipe_inner(target_html_path)
+        finally:
+            _RENDER_SEMAPHORE.release()
+
+    def _capture_and_pipe_inner(target_html_path: str) -> Tuple[bool, str]:
+        ff_proc = None
+        browser = None
+        try:
+            ff_proc = subprocess.Popen(
+                _build_ffmpeg_pipe_cmd(),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
             with sync_playwright() as p:
                 launch_kwargs = {
                     "headless": True,
@@ -681,31 +722,45 @@ def render_html_studio_video(
                 page.goto(f"file://{os.path.abspath(target_html_path)}", wait_until="load")
                 has_seek = page.evaluate("typeof window.__ARIA_SEEK__ === 'function'")
                 if not has_seek:
-                    browser.close()
                     return False, "HTML missing window.__ARIA_SEEK__ function"
 
                 for idx in range(total_frames):
                     if cancel_check and cancel_check():
-                        browser.close()
                         return False, "Cancelled"
                     t_sec = idx / float(fps)
                     page.evaluate(f"window.__ARIA_SEEK__({t_sec:.4f})")
-                    frame_file = os.path.join(frames_dir, f"frame_{idx:06d}.jpg")
-                    page.screenshot(path=frame_file, type="jpeg", quality=92)
+                    jpg_bytes = page.screenshot(type="jpeg", quality=88)
+                    if ff_proc.stdin:
+                        ff_proc.stdin.write(jpg_bytes)
                     if idx % max(1, fps * 2) == 0:
-                        _prog(f"HTML/CSS/JS rendering frame {idx + 1}/{total_frames}...")
+                        _prog(f"Live HTML5 -> MP4 streaming frame {idx + 1}/{total_frames}...")
                 browser.close()
+                browser = None
+
+            if ff_proc.stdin:
+                ff_proc.stdin.close()
+            _, ff_err = ff_proc.communicate(timeout=120)
+            if ff_proc.returncode != 0 or not os.path.exists(output_mp4_path):
+                return False, f"FFmpeg pipe failed: {(ff_err or b'').decode('utf-8', errors='replace')[:240]}"
             return True, "OK"
         except Exception as exc:
             return False, str(exc)
+        finally:
+            if browser is not None:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+            if ff_proc is not None and ff_proc.poll() is None:
+                try:
+                    ff_proc.kill()
+                except Exception:
+                    pass
 
-    _prog(f"Headless Chromium {total_frames} HTML5/CSS3/JS frames render kar raha hai ({w}x{h} @ {fps}fps)...")
-    ok_cap, cap_err = _capture_frames(html_path)
+    _prog(f"Direct Chromium -> FFmpeg pipe render ({total_frames} frames, {w}x{h} @ {fps}fps)...")
+    ok_cap, cap_err = _capture_and_pipe(html_path)
     if not ok_cap and model_used != "ARIA Dynamic HTML5/CSS3/JS Synthesizer":
-        # If AI-written HTML had a runtime JS error, fall back to our guaranteed Dynamic HTML5/CSS3/JS Synthesizer
         _prog("AI HTML fallback -> Dynamic HTML5/CSS3/JS Synthesizer use ho raha hai...")
-        shutil.rmtree(frames_dir, ignore_errors=True)
-        os.makedirs(frames_dir, exist_ok=True)
         html_code = build_dynamic_html_studio(
             scenes=scenes,
             title=title,
@@ -716,38 +771,10 @@ def render_html_studio_video(
         model_used = "ARIA Dynamic HTML5/CSS3/JS Synthesizer"
         with open(html_path, "w", encoding="utf-8") as hf:
             hf.write(html_code)
-        ok_cap, cap_err = _capture_frames(html_path)
+        ok_cap, cap_err = _capture_and_pipe(html_path)
 
     if not ok_cap:
-        return {"ok": False, "message": f"Chromium render failed: {cap_err}", "fallback_needed": True}
-
-    # Encode frames + audio (+ optional ASS subtitles) via FFmpeg
-    _prog("FFmpeg HTML frames ko HD MP4 mein encode kar raha hai...")
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-framerate",
-        str(fps),
-        "-i",
-        os.path.join(frames_dir, "frame_%06d.jpg"),
-    ]
-    has_audio = bool(audio_path and os.path.exists(audio_path))
-    if has_audio:
-        cmd.extend(["-i", audio_path])
-
-    if burn_captions and ass_path and os.path.exists(ass_path):
-        escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
-        cmd.extend(["-vf", f"ass='{escaped_ass}'"])
-
-    cmd.extend(["-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"])
-    if has_audio:
-        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
-    cmd.extend(["-movflags", "+faststart", output_mp4_path])
-
-    r_enc = run_safe_command(cmd, timeout=240.0)
-    shutil.rmtree(frames_dir, ignore_errors=True)
-    if not r_enc.ok or not os.path.exists(output_mp4_path):
-        return {"ok": False, "message": f"FFmpeg encode failed: {(r_enc.stderr or '')[:260]}"}
+        return {"ok": False, "message": f"Chromium pipe render failed: {cap_err}", "fallback_needed": True}
 
     return {
         "ok": True,
