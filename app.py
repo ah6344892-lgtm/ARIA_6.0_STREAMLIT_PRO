@@ -405,13 +405,28 @@ elif nav_page == "🎬 Video Studio":
         placeholder="Example: 5 mind-blowing AI facts in 2026, ya apna koi bhi topic Urdu/English mein likhein...",
     )
 
-    st.markdown("#### 2. Format Preset chunein")
-    preset_choice = st.radio(
-        "Preset",
-        options=list(PRESETS.keys()),
-        horizontal=True,
-        label_visibility="collapsed",
-    )
+    st.markdown("#### 2. Format aur Studio Voice chunein")
+    p_col, v_col = st.columns([2, 1])
+    with p_col:
+        preset_choice = st.radio(
+            "Preset",
+            options=list(PRESETS.keys()),
+            horizontal=True,
+            label_visibility="collapsed",
+        )
+    VOICE_CHOICES = {
+        "en-US-AndrewMultilingualNeural": "🇺🇸 Andrew (Deep Male — English)",
+        "en-US-AvaMultilingualNeural": "🇺🇸 Ava (Natural Female — English)",
+        "ur-PK-AsadNeural": "🇵🇰 Asad (Male — Pakistani Urdu)",
+        "ur-PK-UzmaNeural": "🇵🇰 Uzma (Female — Pakistani Urdu)",
+    }
+    with v_col:
+        v_voice = st.selectbox(
+            "Studio Narrator Voice",
+            options=list(VOICE_CHOICES.keys()),
+            format_func=lambda k: VOICE_CHOICES[k],
+            index=0,
+        )
     p_cfg = PRESETS[preset_choice]
 
     # Default simple values
@@ -419,7 +434,6 @@ elif nav_page == "🎬 Video Studio":
     v_mode = p_cfg["mode"]
     v_quality = p_cfg["quality"]
     web_media = p_cfg["web_media"]
-    v_voice = "male"
     v_title = ""
     v_ref_url = ""
     v_fps = 24
@@ -429,7 +443,6 @@ elif nav_page == "🎬 Video Studio":
     with st.expander("⚙️ Advanced Options (Voice, Title, Quality, FPS, Reference URL)"):
         ac1, ac2, ac3 = st.columns(3)
         with ac1:
-            v_voice = st.selectbox("Narrator Voice", ["male", "female", "ur-PK-AsadNeural", "ur-PK-UzmaNeural"])
             v_title = st.text_input("Custom Title (Optional)", placeholder="e.g. AI Revolution 2026")
         with ac2:
             v_quality = st.selectbox("Resolution", ["720p_fast", "480p_turbo", "1080p_hd"], index=["720p_fast", "480p_turbo", "1080p_hd"].index(v_quality))

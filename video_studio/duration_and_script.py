@@ -154,9 +154,11 @@ def parse_video_request(
         vtype, duration_sec, aspect, res = "documentary", 300, "16:9", (1920, 1080)
 
     v_low = (voice_override or "").strip().lower()
-    if v_low.startswith("ur-") or "urdu" in v_low:
+    if v_low.startswith("ur-") or "urdu" in v_low or "asad" in v_low or "uzma" in v_low:
         lang = "ur"
-    elif any(w in low for w in ("urdu", "roman urdu", "hindi")):
+    elif v_low.startswith("en-") or "andrew" in v_low or "ava" in v_low or "christopher" in v_low:
+        lang = "en"
+    elif any(w in low for w in ("urdu", "roman urdu", "hindi", "banao", "bnani", "chahiye", "ke bare", "ki video")) or any("\u0600" <= c <= "\u06ff" for c in raw):
         lang = "ur"
     else:
         lang = "en"
@@ -191,11 +193,11 @@ def build_script_and_storyboard(
     if gemini_client is not None:
         try:
             lang_instruction = (
-                "Write 'narration' in natural, fluent Pakistani Urdu script (e.g. 'کیا آپ جانتے ہیں...') so Urdu TTS speaks clearly, "
-                "and write 'caption' in crisp Roman Urdu (e.g. 'Kya aap jante hain...') for clean on-screen display. "
+                "STRICT LANGUAGE LOCK (URDU ONLY): Write EVERY scene's 'narration' 100% in pure, natural Pakistani Urdu script (اردو) so the Urdu neural voice speaks smoothly without switching accents. Write 'caption' and 'scene_title' in clean Roman Urdu or short English title. NEVER mix full English sentences into 'narration'. "
                 if spec.language == "ur"
-                else "Write 'narration' and 'caption' in crisp, energetic English. "
+                else "STRICT LANGUAGE LOCK (ENGLISH ONLY): Write EVERY scene's 'narration', 'caption', and 'scene_title' 100% in crisp, energetic English. NEVER include Urdu or Hindi words. "
             )
+            angles_pool = list(_VISUAL_ANGLES)
             sys_p = (
                 "You are an elite YouTube & documentary video scriptwriter and motion director. "
                 "Return ONLY valid JSON with keys: title, hook, closing_cta, scenes (list of objects with "

@@ -515,6 +515,19 @@ def generate_narration_audio(
     else:
         generate_silent_or_soft_wav(voice_only_wav, duration_sec=max(1.0, total_dur))
 
+    if ffmpeg_bin and os.path.exists(voice_only_wav) and real_speech_count > 0:
+        mastered_wav = os.path.join(work_dir, "voice_mastered.wav")
+        res_m = run_safe_command(
+            [
+                ffmpeg_bin, "-y", "-i", voice_only_wav,
+                "-af", "highpass=f=85,equalizer=f=3200:t=q:w=1.2:g=2.5,acompressor=threshold=-16dB:ratio=2.5:attack=5:release=60,dynaudnorm",
+                "-ar", "24000", "-ac", "1", mastered_wav,
+            ],
+            timeout=60.0,
+        )
+        if res_m.ok and os.path.exists(mastered_wav) and os.path.getsize(mastered_wav) > 256:
+            voice_only_wav = mastered_wav
+
     music_applied = False
     if include_music and ffmpeg_bin and os.path.exists(voice_only_wav):
         music_wav = os.path.join(work_dir, "ambient_bed.wav")

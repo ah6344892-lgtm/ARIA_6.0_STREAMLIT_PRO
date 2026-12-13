@@ -515,11 +515,21 @@ def resolve_locked_video_voice(
     v_low = v_key.lower()
     is_ur = (language or "").lower().startswith("ur")
 
-    # 1. Explicit curated profile (if passed programmatically)
+    # 1. Explicit curated profile or direct Edge Neural voice ID (e.g. ur-PK-AsadNeural, en-US-AndrewMultilingualNeural)
     if v_key in VIDEO_VOICE_PROFILES:
         prof = dict(VIDEO_VOICE_PROFILES[v_key])
         prof["profile_id"] = v_key
         return prof
+    if "neural" in v_low and "-" in v_key:
+        g_det = "female" if any(f in v_low for f in ("uzma", "ava", "emma", "jenny", "aria", "zira", "female")) else "male"
+        return {
+            "profile_id": f"edge_direct:{v_key}",
+            "provider": "edge_tts",
+            "voice": v_key,
+            "gender": g_det,
+            "rate": "+0%",
+            "pitch": "-1Hz" if g_det == "male" else "+0Hz",
+        }
 
     # 2. Explicit Gemini Live voice
     if v_low in GEMINI_LIVE_VOICE_MAP and (cfg.get("gemini_api_key") or "").strip():
@@ -578,21 +588,26 @@ def resolve_locked_video_voice(
     if p_mod and os.path.exists(p_mod):
         return {"profile_id": f"piper_{gender}", "provider": "piper", "voice": p_mod, "gender": gender, "rate": "+0%", "pitch": "+0Hz"}
 
-    # Tier 6: gTTS for female, or Windows SAPI / Edge-TTS fallback
+    # Tier 6: Broadcast-grade Edge Neural TTS (never robotic gTTS!)
     if gender == "female":
-        return {"profile_id": "gtts_female", "provider": "gtts", "voice": "ur" if is_ur else "en", "gender": "female", "rate": "+0%", "pitch": "+0Hz"}
+        default_voice = "ur-PK-UzmaNeural" if is_ur else "en-US-AvaMultilingualNeural"
+        return {
+            "profile_id": f"edge_studio:{default_voice}",
+            "provider": "edge_tts",
+            "voice": default_voice,
+            "gender": "female",
+            "rate": "+0%",
+            "pitch": "+0Hz",
+        }
 
-    if platform.system() == "Windows":
-        return {"profile_id": "windows_sapi_male", "provider": "windows_sapi", "voice": "David", "gender": "male", "rate": "+0%", "pitch": "+0Hz"}
-
-    default_voice = "ur-PK-AsadNeural" if is_ur else "en-US-ChristopherNeural"
+    default_voice = "ur-PK-AsadNeural" if is_ur else "en-US-AndrewMultilingualNeural"
     return {
-        "profile_id": f"edge_fallback:{default_voice}",
+        "profile_id": f"edge_studio:{default_voice}",
         "provider": "edge_tts",
         "voice": default_voice,
         "gender": "male",
         "rate": "+0%",
-        "pitch": "-2Hz",
+        "pitch": "-1Hz",
     }
 
 
@@ -640,8 +655,12 @@ def synthesize_locked_video_segment(
                 time.sleep(0.35)
 
     # Same-gender safe backup (never switch male <-> female)
+    is_ur_voice = str(voice).lower().startswith("ur-")
     if prov != "edge_tts":
-        backup_voice = "en-US-ChristopherNeural" if gender == "male" else "en-US-AvaMultilingualNeural"
+        if is_ur_voice:
+            backup_voice = "ur-PK-AsadNeural" if gender == "male" else "ur-PK-UzmaNeural"
+        else:
+            backup_voice = "en-US-AndrewMultilingualNeural" if gender == "male" else "en-US-AvaMultilingualNeural"
         try:
             return synthesize_edge_tts(clean, voice=backup_voice, rate="+0%", pitch="-2Hz" if gender == "male" else "+0Hz"), f"pro_broadcast:{backup_voice}"
         except Exception:
