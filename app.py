@@ -178,6 +178,8 @@ if "chat_history" not in st.session_state:
     ]
 if "queued_prompt" not in st.session_state:
     st.session_state.queued_prompt = ""
+if "pending_video_brief" not in st.session_state:
+    st.session_state.pending_video_brief = None
 
 # ------------------------------------------------------------------
 # CLEAN SIDEBAR NAVIGATION
@@ -229,6 +231,37 @@ st.markdown(
 )
 
 
+def _is_vague_video_request(text: str) -> bool:
+    low = (text or "").lower().strip()
+    if any(k in low for k in ("khud", "direct", "auto decide", "apni marzi", "khud hi")):
+        return False
+    has_format = any(k in low for k in ("9:16", "16:9", "reel", "short", "youtube", "landscape", "vertical"))
+    has_voice = any(k in low for k in ("urdu", "english", "asad", "uzma", "andrew", "ava", "male", "female"))
+    words = [w for w in low.split() if len(w) > 2]
+    # Ask questions unless user explicitly specified both topic detail AND format/voice
+    return not (len(words) >= 8 and (has_format or has_voice))
+
+
+def _parse_voice_and_format(text: str):
+    low = (text or "").lower()
+    if "uzma" in low or ("urdu" in low and "female" in low):
+        voice = "ur-PK-UzmaNeural"
+    elif "urdu" in low or "asad" in low or "pakistani" in low:
+        voice = "ur-PK-AsadNeural"
+    elif "ava" in low or "female" in low:
+        voice = "en-US-AvaMultilingualNeural"
+    else:
+        voice = "en-US-AndrewMultilingualNeural"
+
+    if "16:9" in low or "youtube" in low or "landscape" in low:
+        fmt = "long_16_9"
+    elif "9:16" in low or "reel" in low or "short" in low or "tiktok" in low:
+        fmt = "short_9_16"
+    else:
+        fmt = "auto"
+    return voice, fmt
+
+
 def _run_chat_turn(prompt_text: str):
     st.session_state.chat_history.append({"role": "user", "content": prompt_text})
     svc["convs"].add_turn("user", prompt_text, source="streamlit")
@@ -237,6 +270,56 @@ def _run_chat_turn(prompt_text: str):
 
     with st.chat_message("assistant"):
         low_p = prompt_text.lower()
+        extra_video = ""
+
+        # Case 1: User is answering ARIA's video briefing questions
+        if st.session_state.pending_video_brief is not None:
+            if any(c in low_p for c in ("cancel", "chor do", "rehne do", "mat banao")):
+                st.session_state.pending_video_brief = None
+                reply = "Theek hai Boss, video banana cancel kar diya hai. Jab chahien naya hukam dein!"
+                st.markdown(reply)
+                svc["convs"].add_turn("model", reply, source="aria")
+                st.session_state.chat_history.append({"role": "assistant", "content": reply, "video_path": ""})
+                return
+
+            orig_p = st.session_state.pending_video_brief.get("raw_prompt", "")
+            combined_prompt = f"{orig_p} — Details: {prompt_text}".strip()
+            v_voice, v_fmt = _parse_voice_and_format(combined_prompt)
+            st.session_state.pending_video_brief = None
+
+            reply = "Zabardast Boss! Aap ki details ke mutabiq ab HD HTML5/CSS3/JS video aur fresh theme ke sath render shuru kar rahi hoon:"
+            st.markdown(reply)
+            with st.status(f"🎬 Video ban rahi hai: {prompt_text[:55]}...", expanded=True) as status:
+                vres = video_studio.create_or_run_project(
+                    prompt=combined_prompt,
+                    on_progress=lambda m: st.write(f"• {m}"),
+                    burn_captions=True,
+                    include_music=True,
+                    fetch_web_media=False,
+                    voice_override=v_voice,
+                    quality_preset="720p_fast",
+                    format_override=v_fmt,
+                    render_mode="html_studio",
+                )
+                if vres.get("ok") and vres.get("mp4_path"):
+                    status.update(label="✅ Video Ready!", state="complete")
+                    extra_video = vres["mp4_path"]
+                    st.video(extra_video)
+                    with open(extra_video, "rb") as vf:
+                        st.download_button(
+                            "⬇️ Download MP4",
+                            data=vf.read(),
+                            file_name=os.path.basename(extra_video),
+                            mime="video/mp4",
+                        )
+                else:
+                    status.update(label="❌ Video Render Failed", state="error")
+                    st.error(vres.get("message", "Unknown video error"))
+
+            svc["convs"].add_turn("model", reply, source="aria")
+            st.session_state.chat_history.append({"role": "assistant", "content": reply, "video_path": extra_video})
+            return
+
         needs_tools = any(k in low_p for k in ("video", "reel", "short", "mausam", "weather", "research", "search", "news"))
         cf_url_now = settings.get("secondary_llm_url", "")
         cf_key_now = settings.get("secondary_llm_key", "")
@@ -277,15 +360,31 @@ def _run_chat_turn(prompt_text: str):
                     reply = f"Boss, AI error aaya: {exc}"
                     steps = []
                     model_used = "error"
+
+            has_video_step = any(str(s.get("type", "")).lower() in ("ai_code_video", "create_video") for s in steps)
+            if has_video_step and _is_vague_video_request(prompt_text):
+                st.session_state.pending_video_brief = {"raw_prompt": prompt_text}
+                reply = (
+                    "Bilkul Boss! Video shuru karne se pehle mujhe bas **4 choti baatein** bata dein taake video bilkul aap ki marzi ke mutabiq bane:\n\n"
+                    "1. **Topic / Idea:** Video kis topic ya kahani par banani hai?\n"
+                    "2. **Title:** Koi khaas title rakhna hai ya main khud creative title likhoon?\n"
+                    "3. **Format:** **Shorts / Reel (9:16)** chahiye ya **YouTube Landscape (16:9)**?\n"
+                    "4. **Voice:** **Pakistani Urdu** (Asad / Uzma) ya **English** (Andrew / Ava)?\n\n"
+                    "_Ya agar aap chahein to likh dein: **'khud hi sab decide kar ke bana do'** — main khud best topic, title aur theme chun kar bana doongi!_"
+                )
+                steps = []
+
             st.markdown(reply)
+
         st.caption(f"Engine: `{model_used}`")
-        extra_video = ""
 
         for step in steps:
             stype = str(step.get("type", "")).lower()
             if stype in ("ai_code_video", "create_video"):
                 vprompt = step.get("prompt") or prompt_text
-                vfmt = step.get("format") or "auto"
+                v_voice, v_fmt = _parse_voice_and_format(vprompt)
+                if step.get("format") and step.get("format") != "auto":
+                    v_fmt = step["format"]
                 vqual = step.get("quality") or "720p_fast"
                 with st.status(f"🎬 Video ban rahi hai: {vprompt[:55]}...", expanded=True) as status:
                     vres = video_studio.create_or_run_project(
@@ -294,8 +393,9 @@ def _run_chat_turn(prompt_text: str):
                         burn_captions=bool(step.get("burn_captions", True)),
                         include_music=True,
                         fetch_web_media=False,
+                        voice_override=v_voice,
                         quality_preset=vqual,
-                        format_override=vfmt,
+                        format_override=v_fmt,
                         render_mode="html_studio",
                     )
                     if vres.get("ok") and vres.get("mp4_path"):
@@ -358,7 +458,14 @@ if nav_page == "💬 AI Chat":
         if q4.button("🔍 AI Trends 2026", use_container_width=True):
             st.session_state.queued_prompt = "2026 ke top AI video tools research karo"
 
-    typed_msg = st.chat_input("Boss, kuch poochein ya likhein: 'AI facts par short video banao'...")
+    if st.session_state.pending_video_brief is not None:
+        b1, b2 = st.columns(2)
+        if b1.button("✨ Khud hi sab best decide kar ke bana do", type="primary", use_container_width=True):
+            st.session_state.queued_prompt = "Khud hi best topic, title, 9:16 Reel aur Urdu voice choose kar ke video bana do"
+        if b2.button("❌ Cancel Video", use_container_width=True):
+            st.session_state.queued_prompt = "cancel"
+
+    typed_msg = st.chat_input("Boss, kuch poochein ya likhein: 'ak video bnani hy'...")
     active_prompt = typed_msg or st.session_state.queued_prompt
     if active_prompt:
         st.session_state.queued_prompt = ""
