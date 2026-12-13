@@ -15,6 +15,8 @@ from logging.handlers import RotatingFileHandler
 from typing import Callable, Deque, List
 
 _SECRET_PATTERNS = [
+    re.compile(r"aria_sk_[A-Za-z0-9_\-]{6,}"),
+    re.compile(r"Bearer\s+[A-Za-z0-9_\-.]{8,}"),
     re.compile(r"sk_[A-Za-z0-9_\-]{8,}"),
     re.compile(r"AIza[A-Za-z0-9_\-]{15,}"),
     re.compile(r"key=[A-Za-z0-9_\-]{8,}"),

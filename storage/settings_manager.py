@@ -13,7 +13,7 @@ from typing import Any, Dict
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "ai_brain_mode": "auto",
     "local_brain_model": "qwen2.5-1.5b",
-    "secondary_llm_url": "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1",
+    "secondary_llm_url": os.environ.get("CLOUDFLARE_API_URL", ""),
     "secondary_llm_model": "auto",
     "secondary_llm_key": "",
     "gemini_api_key": "",
@@ -60,6 +60,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "n8n_api_key": "",
     "n8n_allowed_workflows": [],
     "video_output_dir": "data/videos",
+    "video_quality_preset": "balanced",
+    "aria_env_mode": "auto",
     "video_default_resolution": "1920x1080",
     "video_default_fps": 30,
     "video_tts_voice": "auto",

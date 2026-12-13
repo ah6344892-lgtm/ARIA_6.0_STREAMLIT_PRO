@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
 
+from utils.env_mode import get_runtime_profile
 from utils.subprocess_utils import run_safe_command
 from video_studio.ffmpeg_locator import find_ffmpeg_binary, find_ffprobe_binary
 
@@ -110,7 +111,7 @@ def render_video_from_scenes(
                 "-an",
                 "-vf", vf,
                 "-c:v", "libx264",
-                "-preset", "ultrafast", "-threads", "0",
+                "-preset", "ultrafast", "-threads", str(get_runtime_profile().ffmpeg_threads),
                 "-crf", "20",
                 "-pix_fmt", "yuv420p",
                 clip_path,
@@ -124,7 +125,7 @@ def render_video_from_scenes(
                 "-t", f"{dur:.2f}",
                 "-vf", vf,
                 "-c:v", "libx264",
-                "-preset", "ultrafast", "-threads", "0",
+                "-preset", "ultrafast", "-threads", str(get_runtime_profile().ffmpeg_threads),
                 "-crf", "20",
                 "-pix_fmt", "yuv420p",
                 clip_path,
@@ -133,7 +134,7 @@ def render_video_from_scenes(
         return idx, res, clip_path, dur
 
     tasks = [(idx, sc, asset) for idx, (sc, asset) in enumerate(zip(scenes, assets), start=1)]
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=1 if get_runtime_profile().is_cloud else 2) as pool:
         results = list(pool.map(_render_one, tasks))
     for idx, res, clip_path, dur in results:
         if not res.ok:
@@ -248,7 +249,7 @@ def _merge_and_mux_clips(
             "-filter_complex", ";".join(filter_parts),
             "-map", "[vout]",
             "-c:v", "libx264",
-            "-preset", "ultrafast", "-threads", "0",
+            "-preset", "ultrafast", "-threads", str(get_runtime_profile().ffmpeg_threads),
             "-crf", "20",
             "-pix_fmt", "yuv420p",
             merged_video,
@@ -270,20 +271,24 @@ def _merge_and_mux_clips(
             return False, f"FFmpeg concat failed: {res_concat.stderr[:240]}"
 
     abs_merged = os.path.abspath(merged_video)
-    abs_audio = os.path.abspath(audio_path)
+    has_audio_file = bool(audio_path and os.path.isfile(audio_path))
+    abs_audio = os.path.abspath(audio_path) if has_audio_file else ""
     abs_out = os.path.abspath(output_mp4_path)
+    if not has_audio_file and not (burn_captions and (ass_path or srt_path)):
+        shutil.copy2(abs_merged, abs_out)
+        return True, "Video rendered (no audio track)."
     sub_file = ass_path if (ass_path and os.path.exists(ass_path)) else srt_path
     sub_cwd = None
     used_sub = False
-    mux_cmd = [ffmpeg_bin, "-y", "-i", abs_merged, "-i", abs_audio]
+    mux_cmd = [ffmpeg_bin, "-y", "-i", abs_merged] + (["-i", abs_audio] if has_audio_file else [])
     if burn_captions and sub_file and os.path.exists(sub_file):
         used_sub = True
         sub_cwd = os.path.dirname(os.path.abspath(sub_file)) or "."
         rel_sub = os.path.basename(sub_file)
         if rel_sub.lower().endswith(".ass"):
-            mux_cmd += ["-vf", f"ass={rel_sub}", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0", "-crf", "20", "-pix_fmt", "yuv420p"]
+            mux_cmd += ["-vf", f"ass={rel_sub}", "-c:v", "libx264", "-preset", "ultrafast", "-threads", str(get_runtime_profile().ffmpeg_threads), "-crf", "20", "-pix_fmt", "yuv420p"]
         else:
-            mux_cmd += ["-vf", f"subtitles={rel_sub}", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "0", "-crf", "20", "-pix_fmt", "yuv420p"]
+            mux_cmd += ["-vf", f"subtitles={rel_sub}", "-c:v", "libx264", "-preset", "ultrafast", "-threads", str(get_runtime_profile().ffmpeg_threads), "-crf", "20", "-pix_fmt", "yuv420p"]
     else:
         mux_cmd += ["-c:v", "copy"]
 
