@@ -116,24 +116,61 @@ class DevAssistant:
     def generate_code(
         self,
         prompt: str,
-        language: str = "Python",
+        language: str = "Auto",
         output_path: str = "",
         gemini_client=None,
     ) -> Dict:
         client = gemini_client or self.gemini
         if client is None or not getattr(client, "has_api_key", lambda: False)():
-            return {"ok": False, "error": "Gemini API key configured nahi hai; AI code generation ke liye Settings mein key save karein."}
+            return {"ok": False, "error": "AI Brain configured nahi hai; Settings mein key save karein."}
 
-        sys_p = (
-            f"You are ARIA Pro Dev Coder. Write clean, production-grade {language} code. "
-            "Return ONLY the complete code inside a single code block."
-        )
+        is_auto = not language or language.lower().startswith("auto")
+        if is_auto:
+            sys_p = (
+                "You are ARIA Pro Dev Coder. Automatically detect the best programming language or web stack "
+                "(Python, HTML/CSS/JS, PHP/Laravel, JavaScript, TypeScript, Bash, SQL, etc.) for the user's request. "
+                "Write clean, complete, production-grade code. Return ONLY the code inside a single fenced code block "
+                "with the language tag (e.g. ```python, ```html, ```php, ```javascript)."
+            )
+        else:
+            sys_p = (
+                f"You are ARIA Pro Dev Coder. Write clean, complete, production-grade {language} code. "
+                "Return ONLY the complete code inside a single fenced code block."
+            )
+
+        ext_map = {
+            "python": "py", "py": "py",
+            "html": "html", "htm": "html",
+            "php": "php", "laravel": "php",
+            "javascript": "js", "js": "js",
+            "typescript": "ts", "ts": "ts",
+            "css": "css",
+            "bash": "sh", "sh": "sh", "shell": "sh",
+            "sql": "sql", "json": "json",
+        }
         try:
             raw, model_used = client.generate_code(sys_p, prompt, temperature=0.2)
-            m = re.search(r"```[a-zA-Z0-9_+-]*\s*(.*?)```", raw, flags=re.S)
-            code = m.group(1).strip() if m else raw.strip()
-            if language.lower() == "python":
+            m = re.search(r"```([a-zA-Z0-9_+-]*)\s*(.*?)```", raw, flags=re.S)
+            tag = (m.group(1) or "").strip().lower() if m else ""
+            code = (m.group(2) if m else raw).strip()
+
+            if not is_auto:
+                detected_lang = language.lower().split("/")[0].strip().split()[0]
+            elif tag:
+                detected_lang = tag
+            elif "<!doctype html" in code.lower() or "<html" in code.lower():
+                detected_lang = "html"
+            elif "<?php" in code:
+                detected_lang = "php"
+            elif "def " in code or "import " in code:
+                detected_lang = "python"
+            else:
+                detected_lang = "javascript" if ("function " in code or "const " in code) else "text"
+
+            if detected_lang in ("python", "py"):
                 ast.parse(code)
+            ext = ext_map.get(detected_lang, "txt")
+
             if output_path:
                 target = os.path.expanduser(output_path)
                 os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
@@ -141,7 +178,14 @@ class DevAssistant:
                     self.backup_file(target)
                 with open(target, "w", encoding="utf-8") as fh:
                     fh.write(code + "\n")
-            return {"ok": True, "code": code, "model": model_used, "output_path": output_path}
+            return {
+                "ok": True,
+                "code": code,
+                "language": detected_lang,
+                "ext": ext,
+                "model": model_used,
+                "output_path": output_path,
+            }
         except Exception as exc:
             return {"ok": False, "error": f"Code generation error: {exc}"}
 

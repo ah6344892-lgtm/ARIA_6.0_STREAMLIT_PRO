@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
 from video_studio.ai_coder_video_engine import render_ai_codex_video
+from video_studio.html_video_engine import render_html_studio_video
 from video_studio.auto_editor import auto_generate_publish_pack, auto_generate_thumbnail
 from video_studio.duration_and_script import build_script_and_storyboard, parse_video_request
 from video_studio.dynamic_theme import synthesize_dynamic_theme
@@ -60,7 +61,7 @@ class VideoStudioEngine:
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict:
         if not render_mode:
-            render_mode = "ai_codex"
+            render_mode = "html_studio"
         chosen_voice = voice_override or str(self.settings.get("video_tts_voice", "auto") or "auto")
         ref_info = analyze_reference_url(reference_url) if (reference_url or "").strip() else {"ok": False}
         eff_prompt = prompt
@@ -175,6 +176,48 @@ class VideoStudioEngine:
         code_model = ""
         web_count = 0
         clip_count = len(scenes)
+
+        if render_mode == "html_studio":
+            assets_meta = [
+                {
+                    "scene_id": int(sc.get("scene_id", idx)),
+                    "media_type": "html5_css3_js",
+                    "source": f"ARIA HTML5/CSS3/JS Studio ({dynamic_theme.get('theme_label', 'Dynamic')})",
+                    "license": "100% Bespoke HTML/CSS/JS Motion Graphics",
+                    "resolution": f"{spec.resolution[0]}x{spec.resolution[1]}",
+                }
+                for idx, sc in enumerate(scenes, start=1)
+            ]
+            self.db.execute(
+                "UPDATE video_projects SET stage=?, assets_json=?, audio_path=?, srt_path=?, updated_at=? WHERE project_id=?",
+                ("RENDERING", json.dumps(assets_meta), audio_path, srt_path, self._now(), project_id),
+            )
+            html_res = render_html_studio_video(
+                scenes=scenes,
+                title=spec.title,
+                audio_path=audio_path,
+                output_mp4_path=mp4_path,
+                work_dir=os.path.join(project_dir, "tmp_render"),
+                resolution=spec.resolution,
+                fps=max(15, min(60, int(fps))),
+                gemini_client=self.gemini,
+                prompt=eff_prompt,
+                ass_path=ass_path,
+                burn_captions=burn_captions,
+                on_progress=_prog,
+                cancel_check=cancel_check,
+                variation_seed=variation_seed,
+                dynamic_theme=dynamic_theme,
+            )
+            if html_res.get("fallback_needed"):
+                _prog("Headless browser unavailable — fallback motion engine use ho raha hai...")
+                render_mode = "ai_codex"
+            else:
+                ok_render = bool(html_res.get("ok"))
+                render_msg = str(html_res.get("message", ""))
+                ai_code = str(html_res.get("code", ""))
+                script_path = str(html_res.get("script_path", ""))
+                code_model = str(html_res.get("model", ""))
 
         if render_mode == "ai_codex":
             assets_meta = [

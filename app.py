@@ -255,7 +255,7 @@ def _run_chat_turn(prompt_text: str):
                         fetch_web_media=False,
                         quality_preset=vqual,
                         format_override=vfmt,
-                        render_mode="ai_codex",
+                        render_mode="html_studio",
                     )
                     if vres.get("ok") and vres.get("mp4_path"):
                         status.update(label="✅ Video Ready!", state="complete")
@@ -331,13 +331,13 @@ elif nav_page == "🎬 Video Studio":
     PRESETS = {
         "📱 Shorts / Reel (9:16)": {
             "format": "short_9_16",
-            "mode": "ai_codex",
+            "mode": "html_studio",
             "quality": "720p_fast",
             "web_media": False,
         },
         "📺 YouTube Video (16:9)": {
             "format": "long_16_9",
-            "mode": "ai_codex",
+            "mode": "html_studio",
             "quality": "720p_fast",
             "web_media": False,
         },
@@ -349,7 +349,7 @@ elif nav_page == "🎬 Video Studio":
         },
         "⚡ Fast Draft (480p)": {
             "format": "short_9_16",
-            "mode": "procedural_hd",
+            "mode": "html_studio",
             "quality": "480p_turbo",
             "web_media": False,
         },
@@ -381,22 +381,25 @@ elif nav_page == "🎬 Video Studio":
     v_voice = "male"
     v_title = ""
     v_ref_url = ""
+    v_fps = 24
     burn_caps = True
     inc_music = True
 
-    with st.expander("⚙️ Advanced Options (Voice, Title, Quality, Reference URL)"):
+    with st.expander("⚙️ Advanced Options (Voice, Title, Quality, FPS, Reference URL)"):
         ac1, ac2, ac3 = st.columns(3)
         with ac1:
             v_voice = st.selectbox("Narrator Voice", ["male", "female", "ur-PK-AsadNeural", "ur-PK-UzmaNeural"])
             v_title = st.text_input("Custom Title (Optional)", placeholder="e.g. AI Revolution 2026")
         with ac2:
             v_quality = st.selectbox("Resolution", ["720p_fast", "480p_turbo", "1080p_hd"], index=["720p_fast", "480p_turbo", "1080p_hd"].index(v_quality))
-            v_mode = st.selectbox("Render Engine", ["ai_codex", "hybrid_pro", "procedural_hd"], index=["ai_codex", "hybrid_pro", "procedural_hd"].index(v_mode))
+            v_mode = st.selectbox("Render Engine", ["html_studio", "hybrid_pro", "ai_codex", "procedural_hd"], index=["html_studio", "hybrid_pro", "ai_codex", "procedural_hd"].index(v_mode))
         with ac3:
             burn_caps = st.checkbox("Burn Subtitles (.ASS)", value=True)
             inc_music = st.checkbox("Ambient Music + Ducking", value=True)
             web_media = st.checkbox("Fetch Web Media", value=web_media)
-        v_ref_url = st.text_input("Reference Inspiration URL (Optional)", placeholder="https://...")
+        rc1, rc2 = st.columns([3, 1])
+        v_ref_url = rc1.text_input("Reference Inspiration URL (Optional)", placeholder="https://...")
+        v_fps = rc2.selectbox("Frame Rate", [24, 30], index=0, format_func=lambda x: f"{x} FPS")
 
     if st.button("🚀 Generate HD Video", type="primary", use_container_width=True):
         prog_bar = st.progress(0)
@@ -429,6 +432,7 @@ elif nav_page == "🎬 Video Studio":
             custom_title=v_title,
             format_override=v_format,
             render_mode=v_mode,
+            fps=v_fps,
             reference_url=v_ref_url,
         )
         prog_bar.progress(100 if res.get("ok") else 0)
@@ -453,8 +457,17 @@ elif nav_page == "🎬 Video Studio":
                     with open(res["publish_pack_path"], "r", encoding="utf-8", errors="replace") as pf:
                         st.text_area("YouTube SEO Pack", value=pf.read(), height=180)
             if res.get("ai_code"):
-                with st.expander("🐍 View Generated AI Motion-Graphics Code"):
-                    st.code(res["ai_code"], language="python")
+                is_html = "<html" in res["ai_code"].lower()
+                label = "🌐 View Generated HTML5 / CSS3 / JS Code" if is_html else "🐍 View Generated Motion Code"
+                with st.expander(label):
+                    st.code(res["ai_code"], language="html" if is_html else "python")
+                    if is_html:
+                        st.download_button(
+                            "⬇️ Download HTML5 Scene (.html)",
+                            data=res["ai_code"],
+                            file_name="aria_video_scene.html",
+                            mime="text/html",
+                        )
         else:
             st.error(res.get("message", "Video generation failed."))
 
@@ -530,11 +543,15 @@ elif nav_page == "💻 Coder & Tools":
     t_code, t_res, t_weather = st.tabs(["💻 Code Generator", "🔍 Deep Web Research", "🌤️ Live Weather"])
 
     with t_code:
-        code_lang = st.selectbox("Language", ["Python", "PHP / Laravel", "JavaScript", "HTML / CSS", "Bash"])
+        code_lang = st.selectbox(
+            "Language",
+            ["Auto (Detect from Prompt)", "Python", "HTML / CSS / JS", "PHP / Laravel", "JavaScript", "TypeScript", "Bash", "SQL"],
+            index=0,
+        )
         code_prompt = st.text_area(
             "Kya code likhwana hai?",
             height=130,
-            placeholder="e.g. FastAPI script to resize images in bulk...",
+            placeholder="e.g. Modern landing page in HTML/CSS/JS, or FastAPI image resizer in Python...",
         )
         if st.button("⚡ Generate Code", type="primary"):
             if not code_prompt.strip():
@@ -543,9 +560,15 @@ elif nav_page == "💻 Coder & Tools":
                 with st.spinner("Code generate ho raha hai..."):
                     cres = dev_assist.generate_code(prompt=code_prompt, language=code_lang, gemini_client=client)
                 if cres.get("ok"):
-                    st.success(f"Generated with `{cres.get('model')}`")
-                    st.code(cres["code"], language=code_lang.lower().split()[0])
-                    st.download_button("⬇️ Download Code", data=cres["code"], file_name="generated_code.txt")
+                    det_lang = cres.get("language", "text")
+                    ext = cres.get("ext", "txt")
+                    st.success(f"Generated **{det_lang.upper()}** using `{cres.get('model')}`")
+                    st.code(cres["code"], language=det_lang)
+                    st.download_button(
+                        f"⬇️ Download generated_code.{ext}",
+                        data=cres["code"],
+                        file_name=f"generated_code.{ext}",
+                    )
                 else:
                     st.error(cres.get("error", "Code generation failed."))
 
