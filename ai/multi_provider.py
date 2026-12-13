@@ -92,6 +92,19 @@ class OpenAICompatibleProvider:
         for attempt in range(3):
             try:
                 resp = _SESSION.post(url, json=payload, headers=headers, timeout=req_timeout)
+                if resp.status_code == 400 and "exceed_context_size" in resp.text and attempt < 2:
+                    m_ctx = re.search(r"n_ctx[^0-9]*([0-9]+)", resp.text)
+                    ctx_tokens = int(m_ctx.group(1)) if m_ctx else 2048
+                    char_budget = max(1600, int((ctx_tokens - 350) * 2.6))
+                    sys_msg = payload["messages"][0]["content"]
+                    usr_msg = payload["messages"][-1]["content"]
+                    if len(sys_msg) > char_budget // 3:
+                        payload["messages"][0]["content"] = sys_msg[: char_budget // 3]
+                    rem = max(800, char_budget - len(payload["messages"][0]["content"]))
+                    if len(usr_msg) > rem:
+                        payload["messages"][-1]["content"] = usr_msg[-rem:]
+                    payload["max_tokens"] = min(int(payload.get("max_tokens", 1024)), max(256, ctx_tokens // 3))
+                    continue
                 if resp.status_code in (429, 502, 503, 504) and attempt < 2:
                     if not _is_local_url(base_url) and payload.get("model") not in ("auto", "llama-3.3-70b"):
                         payload["model"] = "llama-3.3-70b"

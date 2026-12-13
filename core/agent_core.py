@@ -236,8 +236,9 @@ class AriaBrain:
                 }
             )
 
-        use_local_fast = bool(getattr(self.gemini, "is_using_local_brain", lambda: False)())
-        history = self.conversations.get_recent(limit=10 if use_local_fast else 18)
+        from utils.env_mode import get_runtime_profile
+        use_local_fast = bool(getattr(self.gemini, "is_using_local_brain", lambda: False)()) or get_runtime_profile().is_cloud
+        history = self.conversations.get_recent(limit=8 if use_local_fast else 16)
         contents = compress_history(history, keep_recent=4 if use_local_fast else 8)
         contents.append({"role": "user", "parts": user_parts})
 

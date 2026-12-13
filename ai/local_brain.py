@@ -252,7 +252,7 @@ class LocalBrainEngine:
                 "-m", p_str,
                 "--host", "127.0.0.1",
                 "--port", str(self._active_port),
-                "-c", "2048",
+                "-c", "4096",
                 "-t", str(threads),
             ]
             creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -290,12 +290,14 @@ class LocalBrainEngine:
         base_url = self._ensure_server_running(gguf)
         from ai.multi_provider import OpenAICompatibleProvider
         prov = OpenAICompatibleProvider()
+        safe_sys = (system_prompt or "")[:4000]
+        safe_usr = (user_prompt or "")[-7500:]
         reply, _ = prov.generate(
             base_url=base_url,
             api_key="",
             model_name=gguf.stem,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
+            system_prompt=safe_sys,
+            user_prompt=safe_usr,
             temperature=temperature,
             max_tokens=max_tokens,
             extra_payload={"cache_prompt": True, "repeat_penalty": 1.18},

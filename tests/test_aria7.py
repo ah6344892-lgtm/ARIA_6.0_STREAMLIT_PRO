@@ -64,6 +64,20 @@ class _MockCFHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"response":"Boss!"}\n\n')
             self.wfile.write(b"data: [DONE]\n\n")
             return
+        if body.get("messages") and sum(len(m.get("content", "")) for m in body["messages"]) > 6000:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "error": {
+                    "code": 400,
+                    "message": "request (2404 tokens) exceeds the available context size (2048 tokens), try increasing it",
+                    "type": "exceed_context_size_error",
+                    "n_prompt_tokens": 2404,
+                    "n_ctx": 2048,
+                }
+            }).encode())
+            return
         if _MockCFHandler.fail_once:
             _MockCFHandler.fail_once = False
             self.send_response(503)
@@ -283,6 +297,21 @@ class TestAria7ProMax(unittest.TestCase):
         finally:
             if os.path.exists(tmp_db):
                 os.remove(tmp_db)
+
+
+    def test_08_context_size_overflow_auto_recovery(self):
+        from ai.multi_provider import OpenAICompatibleProvider
+
+        prov = OpenAICompatibleProvider()
+        _MockCFHandler.fail_once = False
+        text, _ = prov.generate(
+            base_url=self.base_url,
+            api_key="aria_sk_test_70",
+            model_name="qwen2.5-1.5b",
+            system_prompt="S" * 3500,
+            user_prompt="U" * 4500,
+        )
+        self.assertEqual(text, "Ji Boss, sab theek hai!")
 
 
 if __name__ == "__main__":
