@@ -19,13 +19,13 @@ from ai.local_brain import LOCAL_BRAIN_CATALOG, get_local_brain
 from core.agent_core import AriaBrain
 from core.memory_manager import MemoryManager
 from dev_assistant.dev_assistant import DevAssistant
-from research.weather_tool import fetch_weather
+from research.weather_tool import get_weather as fetch_weather
 from research.web_research_agent import WebResearchAgent
 from storage.conversation_store import ConversationStore
 from storage.database import Database
 from storage.settings_manager import SettingsManager
 from utils.diagnostics import run_health_checks
-from video_studio.auto_editor import auto_edit_video
+from video_studio.auto_editor import auto_edit_video_file
 from video_studio.studio_engine import VideoStudioEngine
 
 st.set_page_config(
@@ -441,20 +441,20 @@ with tab_video:
                 tmp.write(up_vid.read())
                 tmp_path = tmp.name
             with st.spinner("Auto-editing video with FFmpeg..."):
-                out = auto_edit_video(
+                out = auto_edit_video_file(
                     input_path=tmp_path,
                     target_aspect=ae_aspect,
                     title=ae_title,
                     remove_silence=ae_silence,
                     gemini_client=client,
                 )
-            if out.get("ok") and out.get("output_path") and os.path.exists(out["output_path"]):
-                st.success("Auto-Edit Complete!")
-                st.video(out["output_path"])
-                with open(out["output_path"], "rb") as f:
-                    st.download_button("⬇️ Download Edited MP4", f.read(), file_name=os.path.basename(out["output_path"]), mime="video/mp4")
+            if out.get("ok") and out.get("mp4_path") and os.path.exists(out["mp4_path"]):
+                st.success(out.get("message", "Auto-Edit Complete!"))
+                st.video(out["mp4_path"])
+                with open(out["mp4_path"], "rb") as f:
+                    st.download_button("⬇️ Download Edited MP4", f.read(), file_name=os.path.basename(out["mp4_path"]), mime="video/mp4")
             else:
-                st.error(out.get("error", "Auto-edit failed."))
+                st.error(out.get("message", "Auto-edit failed."))
 
     with sub_gallery:
         projects = video_studio.list_projects(limit=12)
