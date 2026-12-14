@@ -323,20 +323,23 @@ def _run_chat_turn(prompt_text: str):
         needs_tools = any(k in low_p for k in ("video", "reel", "short", "mausam", "weather", "research", "search", "news"))
         cf_url_now = settings.get("secondary_llm_url", "")
         cf_key_now = settings.get("secondary_llm_key", "")
-        can_stream = (not needs_tools) and bool(cf_url_now) and settings.get("ai_brain_mode", "auto") in ("auto", "cloudflare")
+        b_mode = settings.get("ai_brain_mode", "auto")
+        can_cf_stream = (not needs_tools) and bool(cf_url_now and cf_key_now) and b_mode in ("auto", "cloudflare")
 
         reply = ""
         steps = []
         model_used = active_label
+        streamed_ok = False
 
-        if can_stream:
+        hist_msgs = [
+            {"role": "system", "content": "You are ARIA 6.0 Pro, a smart, concise Pakistani AI assistant. Reply in natural Pakistani Roman Urdu if user writes Roman Urdu."}
+        ]
+        for m in st.session_state.chat_history[-6:]:
+            hist_msgs.append({"role": m["role"], "content": m["content"]})
+
+        if can_cf_stream:
             try:
                 stream_cli = OpenAICompatibleProvider()
-                hist_msgs = [
-                    {"role": "system", "content": "You are ARIA 6.0 Pro, a smart, helpful Pakistani AI assistant. Reply in the user's language (natural Pakistani Roman Urdu if they use Roman Urdu)."}
-                ]
-                for m in st.session_state.chat_history[-8:]:
-                    hist_msgs.append({"role": m["role"], "content": m["content"]})
                 reply = st.write_stream(
                     stream_cli.stream_chat_completion(
                         base_url=cf_url_now,
@@ -345,10 +348,32 @@ def _run_chat_turn(prompt_text: str):
                         messages=hist_msgs,
                     )
                 )
-                model_used = f"Cloudflare Live Stream ({settings.get('secondary_llm_model', 'auto') or 'auto'})"
+                if reply:
+                    streamed_ok = True
+                    model_used = f"Cloud Live Stream ({settings.get('secondary_llm_model', 'auto') or 'auto'})"
             except Exception as stream_exc:
-                can_stream = False
                 st.session_state["_last_cf_err"] = str(stream_exc)[:160]
+
+        # Fast live stream fallback on Built-in Brain when no tools needed & Gemini key isn't set
+        if (not streamed_ok) and (not needs_tools) and b_mode in ("auto", "builtin_1gb") and not settings.get("gemini_api_key", ""):
+            try:
+                lb_id = settings.get("local_brain_model", "qwen2.5-1.5b")
+                reply = st.write_stream(
+                    get_local_brain().stream_generate(
+                        messages=hist_msgs,
+                        model_id=lb_id,
+                        temperature=0.35,
+                        max_tokens=380,
+                        auto_download=True,
+                    )
+                )
+                if reply:
+                    streamed_ok = True
+                    model_used = f"Built-in Fast Stream ({lb_id})"
+            except Exception:
+                streamed_ok = False
+
+        can_stream = streamed_ok
 
         if not can_stream:
             with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
@@ -811,11 +836,19 @@ elif nav_page == "⚙️ Brain & Settings":
             }[x],
         )
 
-        cf_url = st.text_input(
-            "Cloudflare Worker URL (/v1)",
-            value=settings.get("secondary_llm_url", "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1"),
+        provider_preset = st.selectbox(
+            "Quick Cloud API Preset",
+            ["Custom / Keep Current", "ARIA Cloudflare Worker (Free 10k/day)", "Groq Ultra-Fast 70B (Free API Key)", "OpenRouter (Free Models)"],
+            index=0,
         )
-        cf_models_list = ["auto", "qwen-2.5-72b", "qwen-2.5-coder-32b", "llama-3.3-70b", "llama-4-scout-17b", "qwq-32b"]
+        preset_urls = {
+            "ARIA Cloudflare Worker (Free 10k/day)": "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1",
+            "Groq Ultra-Fast 70B (Free API Key)": "https://api.groq.com/openai/v1",
+            "OpenRouter (Free Models)": "https://openrouter.ai/api/v1",
+        }
+        cur_url_val = preset_urls.get(provider_preset, settings.get("secondary_llm_url", "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1"))
+        cf_url = st.text_input("Cloudflare / OpenAI-Compatible URL (/v1)", value=cur_url_val)
+        cf_models_list = ["auto", "qwen-2.5-72b", "qwen-2.5-coder-32b", "llama-3.3-70b", "llama-4-scout-17b", "qwq-32b", "llama-3.3-70b-versatile"]
         cur_cfm = settings.get("secondary_llm_model", "auto") or "auto"
         if cur_cfm not in cf_models_list:
             cf_models_list.append(cur_cfm)

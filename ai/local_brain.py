@@ -20,6 +20,13 @@ from typing import Callable, Dict, Optional, Tuple
 import requests
 
 LOCAL_BRAIN_CATALOG: Dict[str, Dict[str, str]] = {
+    "qwen2.5-0.5b": {
+        "label": "Qwen2.5 0.5B Instruct (~400 MB — Ultra-Fast Instant CPU)",
+        "repo_id": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+        "filename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "size_hint": "400 MB",
+    },
     "qwen2.5-3b": {
         "label": "Qwen2.5 3B Instruct (~2.1 GB — Best Built-in Urdu + Chat)",
         "repo_id": "Qwen/Qwen2.5-3B-Instruct-GGUF",
@@ -252,7 +259,10 @@ class LocalBrainEngine:
                 "-m", p_str,
                 "--host", "127.0.0.1",
                 "--port", str(self._active_port),
-                "-c", "2048",
+                "-c", "1536",
+                "-b", "512",
+                "-ub", "256",
+                "--cont-batching",
                 "-t", str(threads),
             ]
             creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -313,3 +323,30 @@ def get_local_brain() -> LocalBrainEngine:
         if _GLOBAL_BRAIN is None:
             _GLOBAL_BRAIN = LocalBrainEngine()
         return _GLOBAL_BRAIN
+
+    def stream_generate(
+        self,
+        messages: list,
+        model_id: str = DEFAULT_LOCAL_BRAIN_ID,
+        temperature: float = 0.35,
+        max_tokens: int = 512,
+        auto_download: bool = True,
+    ):
+        gguf = self.find_local_gguf(model_id)
+        if gguf is None or not self.find_llama_server_bin():
+            if not auto_download:
+                raise RuntimeError("Built-in Brain not downloaded yet.")
+            if not self.ensure_runtime():
+                raise RuntimeError("Could not download llama-server runtime.")
+            gguf = self.download_brain(model_id)
+        base_url = self._ensure_server_running(gguf)
+        from ai.multi_provider import OpenAICompatibleProvider
+        prov = OpenAICompatibleProvider()
+        return prov.stream_chat_completion(
+            base_url=base_url,
+            api_key="",
+            model_name=gguf.stem,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
