@@ -1,11 +1,14 @@
-import os
 """
 ai/multi_provider.py
 Thread-safe OpenAI-Compatible Provider (local llama-server, Ollama, LM Studio, Groq, OpenAI, DeepSeek).
 Uses HTTP keep-alive connection pooling and smart local vs. remote timeouts.
 """
 
+import json
+import os
+import random
 import re
+import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
