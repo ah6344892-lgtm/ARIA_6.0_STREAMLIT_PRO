@@ -10,7 +10,9 @@ Orchestrates the end-to-end ARIA 6.0 Pro Video Studio pipeline:
 import json
 import os
 import shutil
+import threading
 import uuid
+from utils.runtime_env import get_runtime_profile
 from datetime import datetime
 from typing import Callable, Dict, List, Optional
 
@@ -28,6 +30,19 @@ from video_studio.voiceover_and_captions import (
     generate_narration_audio,
     generate_srt_file,
 )
+
+
+_RENDER_PROFILE = get_runtime_profile()
+_RENDER_SEMAPHORE = threading.Semaphore(_RENDER_PROFILE.get("max_concurrent_renders", 1))
+
+QUALITY_PRESETS = {
+    "economy": {"legacy": "480p_turbo", "fps": 20, "res_16_9": (854, 480), "res_9_16": (480, 854)},
+    "480p_turbo": {"legacy": "480p_turbo", "fps": 20, "res_16_9": (854, 480), "res_9_16": (480, 854)},
+    "balanced": {"legacy": "720p_fast", "fps": 24, "res_16_9": (1280, 720), "res_9_16": (720, 1280)},
+    "720p_fast": {"legacy": "720p_fast", "fps": 24, "res_16_9": (1280, 720), "res_9_16": (720, 1280)},
+    "high_quality": {"legacy": "1080p_hd", "fps": 30, "res_16_9": (1920, 1080), "res_9_16": (1080, 1920)},
+    "1080p_hd": {"legacy": "1080p_hd", "fps": 30, "res_16_9": (1920, 1080), "res_9_16": (1080, 1920)},
+}
 
 
 class VideoStudioEngine:
@@ -60,6 +75,43 @@ class VideoStudioEngine:
         custom_code: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Dict:
+        with _RENDER_SEMAPHORE:
+            return self._create_or_run_project_impl(
+                prompt=prompt,
+                on_progress=on_progress,
+                burn_captions=burn_captions,
+                include_music=include_music,
+                fetch_web_media=fetch_web_media,
+                voice_override=voice_override,
+                quality_preset=quality_preset,
+                custom_title=custom_title,
+                format_override=format_override,
+                render_mode=render_mode,
+                theme_name=theme_name,
+                fps=fps,
+                reference_url=reference_url,
+                custom_code=custom_code,
+                cancel_check=cancel_check,
+            )
+
+    def _create_or_run_project_impl(
+        self,
+        prompt: str,
+        on_progress: Optional[Callable[[str], None]] = None,
+        burn_captions: bool = True,
+        include_music: bool = True,
+        fetch_web_media: bool = True,
+        voice_override: Optional[str] = None,
+        quality_preset: str = "balanced",
+        custom_title: str = "",
+        format_override: str = "auto",
+        render_mode: Optional[str] = None,
+        theme_name: str = "auto",
+        fps: int = 24,
+        reference_url: str = "",
+        custom_code: Optional[str] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Dict:
         if not render_mode:
             render_mode = "html_studio"
         chosen_voice = voice_override or str(self.settings.get("video_tts_voice", "auto") or "auto")
@@ -69,12 +121,10 @@ class VideoStudioEngine:
             eff_prompt = f"{prompt} — Reference Inspiration: {ref_info['title']} ({' '.join(ref_info.get('keywords', []))})"
         variation_seed = int.from_bytes(os.urandom(2), "big")
         spec = parse_video_request(eff_prompt, custom_title=custom_title, format_override=format_override, voice_override=chosen_voice)
-        if quality_preset == "480p_turbo":
-            spec.resolution = (480, 854) if spec.aspect_ratio == "9:16" else (854, 480)
-        elif quality_preset == "720p_fast":
-            spec.resolution = (720, 1280) if spec.aspect_ratio == "9:16" else (1280, 720)
-        elif quality_preset == "1080p_hd":
-            spec.resolution = (1080, 1920) if spec.aspect_ratio == "9:16" else (1920, 1080)
+        preset_cfg = QUALITY_PRESETS.get((quality_preset or "balanced").lower(), QUALITY_PRESETS["balanced"])
+        spec.resolution = preset_cfg["res_9_16"] if spec.aspect_ratio == "9:16" else preset_cfg["res_16_9"]
+        fps = preset_cfg.get("fps", fps)
+        quality_preset = preset_cfg["legacy"]
 
         dynamic_theme = synthesize_dynamic_theme(
             prompt=eff_prompt,

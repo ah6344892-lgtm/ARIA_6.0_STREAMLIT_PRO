@@ -1,7 +1,7 @@
 """
 ai/multi_provider.py
-Thread-safe OpenAI-Compatible Provider (local llama-server, Ollama, LM Studio, Groq, OpenAI, DeepSeek).
-Uses HTTP keep-alive connection pooling and smart local vs. remote timeouts.
+Thread-safe OpenAI-Compatible Provider (Cloudflare Workers AI, local llama-server, Ollama, Groq, OpenAI).
+Uses HTTP keep-alive connection pooling, smart local vs. remote timeouts, and instant quota-stop handling.
 """
 
 import json
@@ -16,7 +16,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 _SESSION = requests.Session()
-_ADAPTER = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
 _SESSION.mount("http://", _ADAPTER)
 _SESSION.mount("https://", _ADAPTER)
 
@@ -31,12 +31,23 @@ def _build_chat_url(base_url: str) -> str:
         return clean + "/chat/completions"
     return clean + "/v1/chat/completions"
 
+
 def _is_local_url(base_url: str) -> bool:
     try:
         host = (urlparse(base_url).hostname or "").lower()
         return host in ("127.0.0.1", "localhost", "::1")
     except Exception:
         return False
+
+
+def _is_quota_exhausted(status_code: int, body_text: str) -> bool:
+    low = (body_text or "").lower()
+    return (
+        "neuron_quota_exceeded" in low
+        or "4006" in low
+        or "daily free allocation" in low
+        or (status_code == 429 and "quota" in low)
+    )
 
 
 class OpenAICompatibleProvider:
@@ -77,25 +88,33 @@ class OpenAICompatibleProvider:
         for attempt in range(3):
             try:
                 resp = _SESSION.post(url, json=payload, headers=headers, timeout=effective_timeout)
+                if resp.status_code == 200:
+                    break
+                if _is_quota_exhausted(resp.status_code, resp.text):
+                    break
                 if resp.status_code in (429, 502, 503, 504) and attempt < 2 and not _is_local_url(base_url):
-                    if payload.get("model") != "llama-3.3-70b":
+                    if payload.get("model") not in ("auto", "llama-3.3-70b"):
                         payload["model"] = "llama-3.3-70b"
                         model_name = "llama-3.3-70b"
-                    time.sleep(0.4 + random.random() * 0.6)
+                    time.sleep(0.4 * (2 ** attempt) + random.random() * 0.4)
                     continue
                 break
             except requests.exceptions.Timeout as exc:
                 last_exc = exc
                 if not _is_local_url(base_url) and attempt < 2:
-                    payload["model"] = "llama-3.3-70b"
-                    model_name = "llama-3.3-70b"
+                    if payload.get("model") not in ("auto", "llama-3.3-70b"):
+                        payload["model"] = "llama-3.3-70b"
+                        model_name = "llama-3.3-70b"
                     continue
                 raise
+
         if resp is None:
             raise RuntimeError(f"Provider request failed: {last_exc}")
         if resp.status_code != 200:
-            raise RuntimeError(f"Provider HTTP {resp.status_code}: {resp.text[:240]}")
+            raise RuntimeError(f"Provider HTTP {resp.status_code}: {resp.text[:260]}")
+
         data = resp.json()
+        used_model = data.get("model") or model_name
         raw_text = (
             data.get("choices", [{}])[0]
             .get("message", {})
@@ -103,8 +122,8 @@ class OpenAICompatibleProvider:
         )
         text = _THINK_RE.sub("", str(raw_text or "")).strip()
         if not text:
-            raise RuntimeError(f"Provider '{model_name}' returned an empty response.")
-        return text, model_name
+            raise RuntimeError(f"Provider '{used_model}' returned an empty response.")
+        return text, used_model
 
     def stream_chat_completion(
         self,
@@ -128,7 +147,6 @@ class OpenAICompatibleProvider:
             "stream": True,
             "messages": messages,
         }
-        import json as _json
         with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=env_timeout) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(f"Stream HTTP {resp.status_code}: {resp.text[:200]}")
@@ -142,7 +160,7 @@ class OpenAICompatibleProvider:
                 if data_str == "[DONE]":
                     break
                 try:
-                    obj = _json.loads(data_str)
+                    obj = json.loads(data_str)
                     if "response" in obj and isinstance(obj["response"], str):
                         yield obj["response"]
                     else:

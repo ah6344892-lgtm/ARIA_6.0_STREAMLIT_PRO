@@ -1,10 +1,13 @@
 """
 app.py
-ARIA 6.0 PRO — Modern, Simple & Powerful Streamlit AI & Video Studio.
+ARIA 7.0 PRO MAX — Lightweight Streamlit Cloud & Full-Power Windows Desktop AI Studio.
+Optimized for zero CPU throttling: lazy module imports, cached resources,
+@st.cache_data telemetry, SQLite-backed Task Queue with rerun deduplication,
+and clean Cloud vs. Desktop capability separation.
 """
 
-import os
 import io
+import os
 import tempfile
 import uuid
 import zipfile
@@ -12,34 +15,29 @@ import zipfile
 import streamlit as st
 
 from ai.gemini_client import GeminiClient
-from ai.local_brain import LOCAL_BRAIN_CATALOG, get_local_brain
 from ai.multi_provider import OpenAICompatibleProvider
 from core.agent_core import AriaBrain
+from core.cloud_task_queue import CloudTaskQueue
 from core.memory_manager import MemoryManager
-from dev_assistant.dev_assistant import DevAssistant
-from research.weather_tool import get_weather as fetch_weather
-from research.web_research_agent import WebResearchAgent
 from storage.conversation_store import ConversationStore
 from storage.database import Database
 from storage.settings_manager import SettingsManager
-from utils.diagnostics import run_health_checks
-from video_studio.auto_editor import auto_edit_video_file
-from video_studio.studio_engine import VideoStudioEngine
+from utils.runtime_env import get_runtime_profile
 
 st.set_page_config(
-    page_title="ARIA 6.0 PRO — AI & Video Studio",
+    page_title="ARIA 7.0 PRO MAX — AI & Video Studio",
     page_icon="🎬",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Clean, Modern Studio Dark CSS (high contrast, minimal clutter)
+# Clean, Lightweight Studio Dark CSS (high contrast, zero heavy animations)
 st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
+        padding-top: 1.4rem;
+        padding-bottom: 2.2rem;
         max-width: 1120px;
     }
     .aria-topbar {
@@ -53,13 +51,13 @@ st.markdown(
         margin-bottom: 18px;
     }
     .aria-topbar-title {
-        font-size: 1.35rem;
+        font-size: 1.3rem;
         font-weight: 700;
         color: #f8fafc;
         margin: 0;
     }
     .aria-topbar-sub {
-        font-size: 0.86rem;
+        font-size: 0.84rem;
         color: #94a3b8;
         margin: 2px 0 0 0;
     }
@@ -76,12 +74,10 @@ st.markdown(
         border: 1px solid rgba(16, 185, 129, 0.35);
         white-space: nowrap;
     }
-    .aria-card {
-        background: rgba(15, 23, 42, 0.72);
-        border: 1px solid rgba(148, 163, 184, 0.16);
-        border-radius: 14px;
-        padding: 18px;
-        margin-bottom: 14px;
+    .aria-pill-warn {
+        background: rgba(245, 158, 11, 0.14);
+        color: #fbbf24;
+        border-color: rgba(245, 158, 11, 0.35);
     }
     div.stButton > button[kind="primary"] {
         background: linear-gradient(90deg, #00b4ff, #2563eb);
@@ -110,8 +106,9 @@ def _get_secret(key: str, default: str = "") -> str:
 
 
 @st.cache_resource
-def init_studio_services():
+def init_core_services():
     os.makedirs("data/videos", exist_ok=True)
+    profile = get_runtime_profile()
     db = Database(db_path="data/aria_streamlit.db")
     settings = SettingsManager(
         db=db,
@@ -138,9 +135,7 @@ def init_studio_services():
     memory = MemoryManager(db=db)
     client = GeminiClient(settings_manager=settings)
     brain = AriaBrain(settings_manager=settings, memory_manager=memory, conversation_store=convs, gemini_client=client)
-    research = WebResearchAgent(db=db, gemini_client=client)
-    dev_assist = DevAssistant(gemini_client=client)
-    video_studio = VideoStudioEngine(db=db, settings_manager=settings, gemini_client=client, research_agent=research)
+    task_queue = CloudTaskQueue(db=db, max_concurrent=profile.get("max_concurrent_tasks", 2))
     return {
         "db": db,
         "settings": settings,
@@ -148,19 +143,53 @@ def init_studio_services():
         "memory": memory,
         "client": client,
         "brain": brain,
-        "research": research,
-        "dev": dev_assist,
-        "video": video_studio,
+        "task_queue": task_queue,
+        "profile": profile,
     }
 
 
-svc = init_studio_services()
+@st.cache_resource
+def get_research_agent():
+    from research.web_research_agent import WebResearchAgent
+
+    s = init_core_services()
+    return WebResearchAgent(db=s["db"], gemini_client=s["client"])
+
+
+@st.cache_resource
+def get_dev_assistant():
+    from dev_assistant.dev_assistant import DevAssistant
+
+    s = init_core_services()
+    return DevAssistant(gemini_client=s["client"])
+
+
+@st.cache_resource
+def get_video_studio():
+    from video_studio.studio_engine import VideoStudioEngine
+
+    s = init_core_services()
+    return VideoStudioEngine(
+        db=s["db"],
+        settings_manager=s["settings"],
+        gemini_client=s["client"],
+        research_agent=get_research_agent(),
+    )
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def get_cached_cf_status(cf_url: str, cf_key: str) -> dict:
+    from utils.diagnostics import probe_cloudflare_api
+
+    return probe_cloudflare_api(cf_url, cf_key, timeout=3.0)
+
+
+svc = init_core_services()
 settings: SettingsManager = svc["settings"]
 client: GeminiClient = svc["client"]
 brain: AriaBrain = svc["brain"]
-video_studio: VideoStudioEngine = svc["video"]
-research_agent: WebResearchAgent = svc["research"]
-dev_assist: DevAssistant = svc["dev"]
+task_queue: CloudTaskQueue = svc["task_queue"]
+runtime_profile: dict = svc["profile"]
 active_label = client.get_active_backend_label()
 
 if "session_id" not in st.session_state:
@@ -173,7 +202,7 @@ if "chat_history" not in st.session_state:
     st.session_state.chat_history = [
         {
             "role": "assistant",
-            "content": "Assalam-o-Alaikum Boss! Main **ARIA 6.0 Pro** hoon — Roman Urdu chat, coding, ya HD video banane ke liye neeche likhein ya koi quick action chunein.",
+            "content": "Assalam-o-Alaikum Boss! Main **ARIA 7.0 PRO MAX** hoon — Roman Urdu chat, coding, ya HD video banane ke liye neeche likhein ya koi quick action chunein.",
         }
     ]
 if "queued_prompt" not in st.session_state:
@@ -181,12 +210,22 @@ if "queued_prompt" not in st.session_state:
 if "pending_video_brief" not in st.session_state:
     st.session_state.pending_video_brief = None
 
+cf_probe = get_cached_cf_status(
+    settings.get("secondary_llm_url", ""),
+    settings.get("secondary_llm_key", ""),
+)
+
 # ------------------------------------------------------------------
 # CLEAN SIDEBAR NAVIGATION
 # ------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("## 🎬 ARIA 6.0 PRO")
+    st.markdown("## 🎬 ARIA 7.0 PRO MAX")
     st.caption(f"Brain: **{active_label}**")
+    st.caption(f"Env: **{runtime_profile['label']}**")
+    if cf_probe.get("ok"):
+        st.caption(f"Cloudflare: 🟢 `{cf_probe.get('latency_ms', 0)}ms` • v{cf_probe.get('version', '7.0')}")
+    else:
+        st.caption(f"Cloudflare: 🟡 `{cf_probe.get('status', 'CHECK')}`")
     st.divider()
 
     nav_page = st.radio(
@@ -202,6 +241,10 @@ with st.sidebar:
     )
 
     st.divider()
+    q_stats = task_queue.get_stats()
+    if q_stats.get("RUNNING", 0) > 0 or q_stats.get("QUEUED", 0) > 0:
+        st.info(f"Tasks: {q_stats['RUNNING']} running • {q_stats['QUEUED']} queued")
+
     if nav_page == "💬 AI Chat":
         if st.button("🧹 Clear Chat", use_container_width=True):
             st.session_state.chat_history = [
@@ -212,19 +255,21 @@ with st.sidebar:
             ]
             st.rerun()
 
-    st.caption("Cloudflare 72B+32B • Built-in 1GB Brain • Pro Video Engine")
+    st.caption("Cloudflare Multi-Brain • Task Queue • Pro Video Studio")
 
 # ------------------------------------------------------------------
 # TOP BAR
 # ------------------------------------------------------------------
+pill_class = "aria-pill" if cf_probe.get("ok") else "aria-pill aria-pill-warn"
+pill_text = f"● {active_label} ({cf_probe.get('latency_ms', 0)}ms)" if cf_probe.get("ok") else f"● {active_label}"
 st.markdown(
     f"""
     <div class="aria-topbar">
         <div>
             <div class="aria-topbar-title">{nav_page}</div>
-            <div class="aria-topbar-sub">Fast, Simple & Full-Powered AI Video & Dev Studio</div>
+            <div class="aria-topbar-sub">ARIA 7.0 PRO MAX • {runtime_profile['label']}</div>
         </div>
-        <span class="aria-pill">● {active_label}</span>
+        <span class="{pill_class}">{pill_text}</span>
     </div>
     """,
     unsafe_allow_html=True,
@@ -238,7 +283,6 @@ def _is_vague_video_request(text: str) -> bool:
     has_format = any(k in low for k in ("9:16", "16:9", "reel", "short", "youtube", "landscape", "vertical"))
     has_voice = any(k in low for k in ("urdu", "english", "asad", "uzma", "andrew", "ava", "male", "female"))
     words = [w for w in low.split() if len(w) > 2]
-    # Ask questions unless user explicitly specified both topic detail AND format/voice
     return not (len(words) >= 8 and (has_format or has_voice))
 
 
@@ -260,6 +304,96 @@ def _parse_voice_and_format(text: str):
     else:
         fmt = "auto"
     return voice, fmt
+
+
+def _run_queued_video_render(
+    prompt: str,
+    voice_override: str,
+    quality_preset: str,
+    format_override: str,
+    render_mode: str = "html_studio",
+    burn_captions: bool = True,
+    include_music: bool = True,
+    fetch_web_media: bool = False,
+    custom_title: str = "",
+    fps: int = 24,
+    reference_url: str = "",
+) -> dict:
+    payload = {
+        "prompt": prompt,
+        "voice": voice_override,
+        "quality": quality_preset,
+        "format": format_override,
+        "mode": render_mode,
+        "title": custom_title,
+    }
+    enq = task_queue.enqueue(
+        session_id=st.session_state.session_id,
+        task_type="video_render",
+        title=f"Video: {prompt[:60]}",
+        payload=payload,
+        priority=3,
+        max_retries=1,
+        timeout_sec=300,
+        dedup_window_sec=15,
+    )
+    task = enq["task"]
+    if enq["duplicate"]:
+        st.info(f"Duplicate rerun prevented — existing task `{task['task_id']}` status: `{task['status']}`")
+        if task.get("result_json"):
+            import json as _json
+            try:
+                return _json.loads(task["result_json"])
+            except Exception:
+                pass
+        return {"ok": False, "status": task["status"], "message": f"Task already {task['status']}."}
+
+    task_id = task["task_id"]
+    prog_bar = st.progress(0)
+    log_box = st.empty()
+    logs = []
+    cancel_col, _ = st.columns([1, 3])
+    if cancel_col.button("⏹️ Cancel Render", key=f"cancel_{task_id}"):
+        task_queue.cancel_task(task_id)
+
+    def _run_fn(report_prog, is_cancelled):
+        def _on_prog(msg: str):
+            logs.append(f"• {msg}")
+            log_box.markdown("\n".join(logs[-6:]))
+            low = msg.lower()
+            pct = 0.1
+            if "research" in low:
+                pct = 0.15
+            elif "script" in low or "codex" in low:
+                pct = 0.35
+            elif "voice" in low or "audio" in low:
+                pct = 0.55
+            elif "render" in low or "ffmpeg" in low:
+                pct = 0.80
+            elif "verify" in low:
+                pct = 0.95
+            prog_bar.progress(int(pct * 100))
+            report_prog(pct, msg)
+
+        return get_video_studio().create_or_run_project(
+            prompt=prompt,
+            on_progress=_on_prog,
+            burn_captions=burn_captions,
+            include_music=include_music,
+            fetch_web_media=fetch_web_media,
+            voice_override=voice_override,
+            quality_preset=quality_preset,
+            custom_title=custom_title,
+            format_override=format_override,
+            render_mode=render_mode,
+            fps=fps,
+            reference_url=reference_url,
+            cancel_check=is_cancelled,
+        )
+
+    res = task_queue.execute_task(task_id, _run_fn)
+    prog_bar.progress(100 if res.get("ok") else 0)
+    return res
 
 
 def _run_chat_turn(prompt_text: str):
@@ -289,32 +423,19 @@ def _run_chat_turn(prompt_text: str):
 
             reply = "Zabardast Boss! Aap ki details ke mutabiq ab HD HTML5/CSS3/JS video aur fresh theme ke sath render shuru kar rahi hoon:"
             st.markdown(reply)
-            with st.status(f"🎬 Video ban rahi hai: {prompt_text[:55]}...", expanded=True) as status:
-                vres = video_studio.create_or_run_project(
-                    prompt=combined_prompt,
-                    on_progress=lambda m: st.write(f"• {m}"),
-                    burn_captions=True,
-                    include_music=True,
-                    fetch_web_media=False,
-                    voice_override=v_voice,
-                    quality_preset="720p_fast",
-                    format_override=v_fmt,
-                    render_mode="html_studio",
-                )
-                if vres.get("ok") and vres.get("mp4_path"):
-                    status.update(label="✅ Video Ready!", state="complete")
-                    extra_video = vres["mp4_path"]
-                    st.video(extra_video)
-                    with open(extra_video, "rb") as vf:
-                        st.download_button(
-                            "⬇️ Download MP4",
-                            data=vf.read(),
-                            file_name=os.path.basename(extra_video),
-                            mime="video/mp4",
-                        )
-                else:
-                    status.update(label="❌ Video Render Failed", state="error")
-                    st.error(vres.get("message", "Unknown video error"))
+            vres = _run_queued_video_render(
+                prompt=combined_prompt,
+                voice_override=v_voice,
+                quality_preset=runtime_profile["default_video_quality"],
+                format_override=v_fmt,
+                render_mode="html_studio",
+            )
+            if vres.get("ok") and vres.get("mp4_path"):
+                extra_video = vres["mp4_path"]
+                st.success("✅ Video Ready!")
+                st.video(extra_video)
+            else:
+                st.error(vres.get("message", "Unknown video error"))
 
             svc["convs"].add_turn("model", reply, source="aria")
             st.session_state.chat_history.append({"role": "assistant", "content": reply, "video_path": extra_video})
@@ -332,7 +453,7 @@ def _run_chat_turn(prompt_text: str):
         streamed_ok = False
 
         hist_msgs = [
-            {"role": "system", "content": "You are ARIA 6.0 Pro, a smart, concise Pakistani AI assistant. Reply in natural Pakistani Roman Urdu if user writes Roman Urdu."}
+            {"role": "system", "content": "You are ARIA 7.0 PRO MAX, a smart, concise Pakistani AI assistant. Reply in natural Pakistani Roman Urdu if user writes Roman Urdu."}
         ]
         for m in st.session_state.chat_history[-6:]:
             hist_msgs.append({"role": m["role"], "content": m["content"]})
@@ -354,9 +475,12 @@ def _run_chat_turn(prompt_text: str):
             except Exception as stream_exc:
                 st.session_state["_last_cf_err"] = str(stream_exc)[:160]
 
-        # Only run local CPU brain when user explicitly chooses builtin_1gb mode
         if (not streamed_ok) and (not needs_tools) and b_mode == "builtin_1gb":
+            if runtime_profile["is_cloud"]:
+                st.warning("Streamlit Cloud par CPU throttling se bachne ke liye Cloud AI mode recommended hai.")
             try:
+                from ai.local_brain import get_local_brain
+
                 lb_id = settings.get("local_brain_model", "qwen2.5-0.5b")
                 reply = st.write_stream(
                     get_local_brain().stream_generate(
@@ -373,9 +497,7 @@ def _run_chat_turn(prompt_text: str):
             except Exception:
                 streamed_ok = False
 
-        can_stream = streamed_ok
-
-        if not can_stream:
+        if not streamed_ok:
             with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
                 try:
                     res = brain.think(user_message=prompt_text)
@@ -415,41 +537,31 @@ def _run_chat_turn(prompt_text: str):
                 v_voice, v_fmt = _parse_voice_and_format(vprompt)
                 if step.get("format") and step.get("format") != "auto":
                     v_fmt = step["format"]
-                vqual = step.get("quality") or "720p_fast"
-                with st.status(f"🎬 Video ban rahi hai: {vprompt[:55]}...", expanded=True) as status:
-                    vres = video_studio.create_or_run_project(
-                        prompt=vprompt,
-                        on_progress=lambda m: st.write(f"• {m}"),
-                        burn_captions=bool(step.get("burn_captions", True)),
-                        include_music=True,
-                        fetch_web_media=False,
-                        voice_override=v_voice,
-                        quality_preset=vqual,
-                        format_override=v_fmt,
-                        render_mode="html_studio",
-                    )
-                    if vres.get("ok") and vres.get("mp4_path"):
-                        status.update(label="✅ Video Ready!", state="complete")
-                        extra_video = vres["mp4_path"]
-                        st.video(extra_video)
-                        with open(extra_video, "rb") as vf:
-                            st.download_button(
-                                "⬇️ Download MP4",
-                                data=vf.read(),
-                                file_name=os.path.basename(extra_video),
-                                mime="video/mp4",
-                            )
-                    else:
-                        status.update(label="❌ Video Render Failed", state="error")
-                        st.error(vres.get("message", "Unknown video error"))
+                vqual = step.get("quality") or runtime_profile["default_video_quality"]
+                vres = _run_queued_video_render(
+                    prompt=vprompt,
+                    voice_override=v_voice,
+                    quality_preset=vqual,
+                    format_override=v_fmt,
+                    render_mode="html_studio",
+                    burn_captions=bool(step.get("burn_captions", True)),
+                )
+                if vres.get("ok") and vres.get("mp4_path"):
+                    extra_video = vres["mp4_path"]
+                    st.success("✅ Video Ready!")
+                    st.video(extra_video)
+                else:
+                    st.error(vres.get("message", "Unknown video error"))
             elif stype == "get_weather":
+                from research.weather_tool import get_weather as fetch_weather
+
                 city = step.get("city") or "Taunsa, Pakistan"
                 w = fetch_weather(city)
                 st.info(f"🌤️ {w.get('summary', w)}")
             elif stype in ("deep_research", "web_research", "web_search"):
                 q = step.get("query") or prompt_text
                 with st.spinner(f"🔍 Researching: {q}"):
-                    rr = research_agent.research(q, max_results=4)
+                    rr = get_research_agent().research(q, max_results=4)
                     st.markdown(rr.get("summary", ""))
 
         svc["convs"].add_turn("model", reply, source="aria")
@@ -467,14 +579,6 @@ if nav_page == "💬 AI Chat":
             st.markdown(msg["content"])
             if msg.get("video_path") and os.path.exists(msg["video_path"]):
                 st.video(msg["video_path"])
-                with open(msg["video_path"], "rb") as vf:
-                    st.download_button(
-                        "⬇️ Download MP4",
-                        data=vf.read(),
-                        file_name=os.path.basename(msg["video_path"]),
-                        mime="video/mp4",
-                        key=f"dl_{msg['video_path']}_{id(msg)}",
-                    )
 
     if len(st.session_state.chat_history) <= 1:
         st.caption("Quick Starters:")
@@ -503,33 +607,25 @@ if nav_page == "💬 AI Chat":
 
 
 # ==================================================================
-# PAGE 2: PRO VIDEO STUDIO (SIMPLE PRESETS + GALLERY)
+# PAGE 2: PRO VIDEO STUDIO (QUALITY PRESETS + TASK QUEUE + GALLERY)
 # ==================================================================
 elif nav_page == "🎬 Video Studio":
+    video_studio = get_video_studio()
     PRESETS = {
         "📱 Shorts / Reel (9:16)": {
             "format": "short_9_16",
             "mode": "html_studio",
-            "quality": "720p_fast",
             "web_media": False,
         },
         "📺 YouTube Video (16:9)": {
             "format": "long_16_9",
             "mode": "html_studio",
-            "quality": "720p_fast",
             "web_media": False,
         },
         "📰 News / Explainer": {
             "format": "long_16_9",
             "mode": "hybrid_pro",
-            "quality": "720p_fast",
             "web_media": True,
-        },
-        "⚡ Fast Draft (480p)": {
-            "format": "short_9_16",
-            "mode": "html_studio",
-            "quality": "480p_turbo",
-            "web_media": False,
         },
     }
 
@@ -542,14 +638,28 @@ elif nav_page == "🎬 Video Studio":
         placeholder="Example: 5 mind-blowing AI facts in 2026, ya apna koi bhi topic Urdu/English mein likhein...",
     )
 
-    st.markdown("#### 2. Format aur Studio Voice chunein")
-    p_col, v_col = st.columns([2, 1])
+    st.markdown("#### 2. Format, Quality Preset aur Voice chunein")
+    p_col, q_col, v_col = st.columns([2, 1.3, 1.5])
     with p_col:
         preset_choice = st.radio(
-            "Preset",
+            "Format Preset",
             options=list(PRESETS.keys()),
             horizontal=True,
             label_visibility="collapsed",
+        )
+    QUALITY_LABELS = {
+        "economy": "⚡ Economy (480p • Low CPU)",
+        "balanced": "⚖️ Balanced (720p • Recommended)",
+        "high_quality": "💎 High Quality (1080p • Desktop)",
+    }
+    q_keys = list(QUALITY_LABELS.keys())
+    default_q_idx = q_keys.index(runtime_profile["default_video_quality"])
+    with q_col:
+        v_quality = st.selectbox(
+            "Quality Tier",
+            options=q_keys,
+            index=default_q_idx,
+            format_func=lambda k: QUALITY_LABELS[k],
         )
     VOICE_CHOICES = {
         "en-US-AndrewMultilingualNeural": "🇺🇸 Andrew (Deep Male — English)",
@@ -566,23 +676,20 @@ elif nav_page == "🎬 Video Studio":
         )
     p_cfg = PRESETS[preset_choice]
 
-    # Default simple values
     v_format = p_cfg["format"]
     v_mode = p_cfg["mode"]
-    v_quality = p_cfg["quality"]
     web_media = p_cfg["web_media"]
     v_title = ""
     v_ref_url = ""
-    v_fps = 18
+    v_fps = 24
     burn_caps = True
     inc_music = True
 
-    with st.expander("⚙️ Advanced Options (Voice, Title, Quality, FPS, Reference URL)"):
+    with st.expander("⚙️ Advanced Options (Title, Render Engine, FPS, Reference URL)"):
         ac1, ac2, ac3 = st.columns(3)
         with ac1:
             v_title = st.text_input("Custom Title (Optional)", placeholder="e.g. AI Revolution 2026")
         with ac2:
-            v_quality = st.selectbox("Resolution", ["720p_fast", "480p_turbo", "1080p_hd"], index=["720p_fast", "480p_turbo", "1080p_hd"].index(v_quality))
             v_mode = st.selectbox("Render Engine", ["html_studio", "hybrid_pro", "ai_codex", "procedural_hd"], index=["html_studio", "hybrid_pro", "ai_codex", "procedural_hd"].index(v_mode))
         with ac3:
             burn_caps = st.checkbox("Burn Subtitles (.ASS)", value=True)
@@ -590,46 +697,26 @@ elif nav_page == "🎬 Video Studio":
             web_media = st.checkbox("Fetch Web Media", value=web_media)
         rc1, rc2 = st.columns([3, 1])
         v_ref_url = rc1.text_input("Reference Inspiration URL (Optional)", placeholder="https://...")
-        v_fps = rc2.selectbox("Frame Rate", [18, 24, 30], index=0, format_func=lambda x: f"{x} FPS")
+        v_fps = rc2.selectbox("Frame Rate", [20, 24, 30], index=1, format_func=lambda x: f"{x} FPS")
 
     if st.button("🚀 Generate HD Video", type="primary", use_container_width=True):
         if not v_prompt.strip():
             st.warning("Pehle video ka topic ya script prompt likhein.")
             st.stop()
-        prog_bar = st.progress(0)
-        log_box = st.empty()
-        logs = []
 
-        def _on_vid_prog(msg: str):
-            logs.append(f"• {msg}")
-            log_box.markdown("\n".join(logs[-6:]))
-            low = msg.lower()
-            if "research" in low:
-                prog_bar.progress(15)
-            elif "script" in low or "codex" in low:
-                prog_bar.progress(35)
-            elif "voice" in low or "audio" in low:
-                prog_bar.progress(55)
-            elif "render" in low or "ffmpeg" in low:
-                prog_bar.progress(80)
-            elif "verify" in low:
-                prog_bar.progress(95)
-
-        res = video_studio.create_or_run_project(
+        res = _run_queued_video_render(
             prompt=v_prompt,
-            on_progress=_on_vid_prog,
+            voice_override=v_voice,
+            quality_preset=v_quality,
+            format_override=v_format,
+            render_mode=v_mode,
             burn_captions=burn_caps,
             include_music=inc_music,
             fetch_web_media=web_media,
-            voice_override=v_voice,
-            quality_preset=v_quality,
             custom_title=v_title,
-            format_override=v_format,
-            render_mode=v_mode,
             fps=v_fps,
             reference_url=v_ref_url,
         )
-        prog_bar.progress(100 if res.get("ok") else 0)
 
         if res.get("ok") and res.get("mp4_path"):
             st.success(f"Video Ready! ({res.get('status')})")
@@ -667,7 +754,7 @@ elif nav_page == "🎬 Video Studio":
 
     st.divider()
     st.markdown("#### 📁 Recent Videos")
-    projects = video_studio.list_projects(limit=8)
+    projects = video_studio.list_projects(limit=6)
     if not projects:
         st.info("Abhi koi video render nahi hui — upar se apni pehli video banayein!")
     else:
@@ -680,15 +767,6 @@ elif nav_page == "🎬 Video Studio":
                     st.caption(f"{proj.get('status')} • {proj.get('created_at')}")
                     if mp4 and os.path.exists(mp4):
                         st.video(mp4)
-                        with open(mp4, "rb") as vf:
-                            st.download_button(
-                                "⬇️ Download",
-                                vf.read(),
-                                file_name=os.path.basename(mp4),
-                                mime="video/mp4",
-                                key=f"gal_{proj.get('project_id')}",
-                                use_container_width=True,
-                            )
 
 
 # ==================================================================
@@ -704,30 +782,54 @@ elif nav_page == "✂️ Auto-Editor":
     ae_silence = c3.checkbox("Auto Jump-Cuts (Remove Silence)", value=True)
 
     if up_vid and st.button("✨ Auto-Edit Video", type="primary", use_container_width=True):
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
-            tmp.write(up_vid.read())
-            tmp_path = tmp.name
-        with st.spinner("FFmpeg se video auto-edit ho rahi hai..."):
-            out = auto_edit_video_file(
-                input_path=tmp_path,
-                target_aspect=ae_aspect,
-                title=ae_title,
-                remove_silence=ae_silence,
-                gemini_client=client,
-            )
-        if out.get("ok") and out.get("mp4_path") and os.path.exists(out["mp4_path"]):
-            st.success(out.get("message", "Auto-Edit Complete!"))
-            st.video(out["mp4_path"])
-            with open(out["mp4_path"], "rb") as f:
-                st.download_button(
-                    "⬇️ Download Edited MP4",
-                    f.read(),
-                    file_name=os.path.basename(out["mp4_path"]),
-                    mime="video/mp4",
-                    use_container_width=True,
-                )
+        from video_studio.auto_editor import auto_edit_video_file
+
+        enq = task_queue.enqueue(
+            session_id=st.session_state.session_id,
+            task_type="auto_edit",
+            title=f"Auto-Edit: {up_vid.name}",
+            payload={"name": up_vid.name, "size": up_vid.size, "aspect": ae_aspect, "title": ae_title},
+            priority=4,
+            max_retries=0,
+            timeout_sec=240,
+            dedup_window_sec=15,
+        )
+        if enq["duplicate"]:
+            st.info(f"Duplicate rerun prevented — task `{enq['task']['task_id']}` status: `{enq['task']['status']}`")
         else:
-            st.error(out.get("message", "Auto-edit failed."))
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as tmp:
+                tmp.write(up_vid.read())
+                tmp_path = tmp.name
+
+            def _ae_fn(report_prog, is_cancelled):
+                report_prog(0.3, "FFmpeg auto-editing...")
+                return auto_edit_video_file(
+                    input_path=tmp_path,
+                    target_aspect=ae_aspect,
+                    title=ae_title,
+                    remove_silence=ae_silence,
+                    gemini_client=client,
+                )
+
+            with st.spinner("FFmpeg se video auto-edit ho rahi hai..."):
+                out = task_queue.execute_task(enq["task"]["task_id"], _ae_fn)
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+            if out.get("ok") and out.get("mp4_path") and os.path.exists(out["mp4_path"]):
+                st.success(out.get("message", "Auto-Edit Complete!"))
+                st.video(out["mp4_path"])
+                with open(out["mp4_path"], "rb") as f:
+                    st.download_button(
+                        "⬇️ Download Edited MP4",
+                        f.read(),
+                        file_name=os.path.basename(out["mp4_path"]),
+                        mime="video/mp4",
+                        use_container_width=True,
+                    )
+            else:
+                st.error(out.get("message", "Auto-edit failed."))
 
 
 # ==================================================================
@@ -778,7 +880,7 @@ elif nav_page == "💻 Coder & Tools":
                     if file_chunks:
                         full_code_prompt += "\n\nPROJECT FILES CONTEXT:\n" + "\n\n".join(file_chunks)[:28000]
                 with st.spinner("Code generate / audit ho raha hai..."):
-                    cres = dev_assist.generate_code(prompt=full_code_prompt, language=code_lang, gemini_client=client)
+                    cres = get_dev_assistant().generate_code(prompt=full_code_prompt, language=code_lang, gemini_client=client)
                 if cres.get("ok"):
                     det_lang = cres.get("language", "text")
                     ext = cres.get("ext", "txt")
@@ -799,7 +901,7 @@ elif nav_page == "💻 Coder & Tools":
                 st.warning("Research topic likhein.")
             else:
                 with st.spinner("Web sources search ho rahe hain..."):
-                    rres = research_agent.research(rq, max_results=5)
+                    rres = get_research_agent().research(rq, max_results=5)
                 st.markdown(rres.get("summary", "No summary."))
                 if rres.get("summary"):
                     st.download_button("⬇️ Download Report (.md)", data=rres["summary"], file_name="research_report.md")
@@ -807,12 +909,14 @@ elif nav_page == "💻 Coder & Tools":
     with t_weather:
         w_city = st.text_input("City Name", value=settings.get("default_city", "Taunsa, Pakistan"))
         if st.button("🌤️ Check Live Weather", type="primary"):
+            from research.weather_tool import get_weather as fetch_weather
+
             w = fetch_weather(w_city)
             st.info(w.get("summary", str(w)))
 
 
 # ==================================================================
-# PAGE 5: BRAIN & SETTINGS
+# PAGE 5: BRAIN, TASK MONITOR & REAL DIAGNOSTICS
 # ==================================================================
 elif nav_page == "⚙️ Brain & Settings":
     col_left, col_right = st.columns(2)
@@ -829,9 +933,9 @@ elif nav_page == "⚙️ Brain & Settings":
             options=mode_options,
             index=mode_options.index(cur_mode),
             format_func=lambda x: {
-                "auto": "Auto (Cloudflare 72B -> Built-in 1GB)",
-                "cloudflare": "Cloudflare AI (72B + Coder-32B)",
-                "builtin_1gb": "Built-in 1GB Brain (Server GGUF)",
+                "auto": "Auto (Cloudflare Multi-Brain -> Optional Gemini)",
+                "cloudflare": "Cloudflare AI (Intent-Routed Multi-Brain)",
+                "builtin_1gb": "Built-in 1GB Brain (Desktop / Manual Only)",
                 "gemini": "Google Gemini API",
             }[x],
         )
@@ -848,7 +952,16 @@ elif nav_page == "⚙️ Brain & Settings":
         }
         cur_url_val = preset_urls.get(provider_preset, settings.get("secondary_llm_url", "https://aria-cloudflare-ai-api.ah6344892.workers.dev/v1"))
         cf_url = st.text_input("Cloudflare / OpenAI-Compatible URL (/v1)", value=cur_url_val)
-        cf_models_list = ["auto", "qwen-2.5-72b", "qwen-2.5-coder-32b", "llama-3.3-70b", "llama-4-scout-17b", "qwq-32b", "llama-3.3-70b-versatile"]
+        cf_models_list = [
+            "auto",
+            "llama-3.1-8b",
+            "qwen3-30b",
+            "llama-3.3-70b",
+            "qwen-2.5-coder-32b",
+            "qwq-32b",
+            "llama-4-scout-17b",
+            "qwen-2.5-72b",
+        ]
         cur_cfm = settings.get("secondary_llm_model", "auto") or "auto"
         if cur_cfm not in cf_models_list:
             cf_models_list.append(cur_cfm)
@@ -878,16 +991,16 @@ elif nav_page == "⚙️ Brain & Settings":
                     "default_city": def_city.strip() or "Taunsa, Pakistan",
                 }
             )
+            get_cached_cf_status.clear()
             st.success("Settings saved!")
             st.rerun()
 
         if st.button("⚡ Test Cloudflare Worker Connection", use_container_width=True):
             try:
-                import requests as _req
-                base = cf_url.strip().rstrip("/")
-                health_u = base[:-3] + "/health" if base.endswith("/v1") else base + "/health"
-                hr = _req.get(health_u, timeout=10)
-                st.write(f"Health `{health_u}` -> HTTP `{hr.status_code}`: `{hr.text[:180]}`")
+                from utils.diagnostics import probe_cloudflare_api
+
+                probe = probe_cloudflare_api(cf_url.strip(), cf_key.strip(), timeout=8.0)
+                st.write(f"Probe: `{probe['status']}` — {probe['detail']}")
                 test_cli = OpenAICompatibleProvider()
                 ans, mod = test_cli.generate(
                     base_url=cf_url.strip(),
@@ -902,30 +1015,52 @@ elif nav_page == "⚙️ Brain & Settings":
                 st.error(f"❌ Cloudflare Error: {tex}")
 
     with col_right:
-        st.markdown("#### 📦 Built-in 1GB Brain (Server Auto-Download)")
-        lb_options = list(LOCAL_BRAIN_CATALOG.keys())
-        cur_lb = settings.get("local_brain_model", "qwen2.5-1.5b")
-        if cur_lb not in lb_options:
-            cur_lb = lb_options[0]
-        lb_model = st.selectbox("1GB Brain Model", options=lb_options, index=lb_options.index(cur_lb))
-        lb_stat = get_local_brain().get_status_summary(lb_model)
-        st.info(f"**Status:** {lb_stat['status']} — {lb_stat['detail']}")
+        st.markdown("#### 🩺 Real System Diagnostics")
+        if st.button("Run Live Health Check", use_container_width=True):
+            from utils.diagnostics import run_health_checks
 
-        if st.button("⬇️ Download / Prepare 1GB Brain", use_container_width=True):
-            with st.spinner("Downloading runtime + 1GB GGUF brain..."):
-                try:
-                    lb = get_local_brain()
-                    lb.ensure_runtime()
-                    path = lb.download_brain(lb_model)
-                    settings.set("local_brain_model", lb_model)
-                    st.success(f"Ready: {path.name}")
-                except Exception as exc:
-                    st.error(f"Download error: {exc}")
-
-        st.divider()
-        st.markdown("#### 🩺 System Diagnostics")
-        if st.button("Run Health Check", use_container_width=True):
-            rep = run_health_checks(settings.get_all(), db=svc["db"], gemini_client=client)
+            rep = run_health_checks(
+                settings.get_all(),
+                db=svc["db"],
+                gemini_client=client,
+                task_queue=task_queue,
+            )
             for k, v in rep.items():
                 icon = "✅" if v.get("ok") else "⚠️"
                 st.write(f"{icon} **{k}** (`{v.get('status')}`): {v.get('detail')}")
+
+        st.divider()
+        st.markdown("#### 📋 Task Queue Monitor")
+        recent_tasks = task_queue.list_tasks(session_id=st.session_state.session_id, limit=10)
+        if not recent_tasks:
+            st.caption("Is session mein abhi koi background/video task run nahi hua.")
+        else:
+            for t in recent_tasks:
+                st.write(
+                    f"**{t['title']}** — `{t['status']}` ({int(float(t.get('progress', 0)) * 100)}%) • {t.get('progress_msg', '')}"
+                )
+
+        st.divider()
+        st.markdown("#### 📦 Built-in 1GB Brain (Desktop / Manual)")
+        if runtime_profile["is_cloud"]:
+            st.caption("Streamlit Cloud par CPU throttling se bachne ke liye 1GB local brain auto-disabled hai.")
+        else:
+            from ai.local_brain import LOCAL_BRAIN_CATALOG, get_local_brain
+
+            lb_options = list(LOCAL_BRAIN_CATALOG.keys())
+            cur_lb = settings.get("local_brain_model", "qwen2.5-1.5b")
+            if cur_lb not in lb_options:
+                cur_lb = lb_options[0]
+            lb_model = st.selectbox("1GB Brain Model", options=lb_options, index=lb_options.index(cur_lb))
+            lb_stat = get_local_brain().get_status_summary(lb_model)
+            st.info(f"**Status:** {lb_stat['status']} — {lb_stat['detail']}")
+            if st.button("⬇️ Download / Prepare 1GB Brain", use_container_width=True):
+                with st.spinner("Downloading runtime + 1GB GGUF brain..."):
+                    try:
+                        lb = get_local_brain()
+                        lb.ensure_runtime()
+                        path = lb.download_brain(lb_model)
+                        settings.set("local_brain_model", lb_model)
+                        st.success(f"Ready: {path.name}")
+                    except Exception as exc:
+                        st.error(f"Download error: {exc}")
