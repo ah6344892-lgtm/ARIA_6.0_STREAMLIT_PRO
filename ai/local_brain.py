@@ -259,7 +259,7 @@ class LocalBrainEngine:
                 "-m", p_str,
                 "--host", "127.0.0.1",
                 "--port", str(self._active_port),
-                "-c", "1536",
+                "-c", "4096",
                 "-b", "512",
                 "-ub", "256",
                 "--cont-batching",

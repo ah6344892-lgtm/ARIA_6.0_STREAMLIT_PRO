@@ -71,13 +71,15 @@ class OpenAICompatibleProvider:
         env_timeout = float(os.environ.get("ARIA_API_TIMEOUT", "180") or "180")
         effective_timeout = timeout_sec if timeout_sec is not None else (120.0 if _is_local_url(base_url) else env_timeout)
 
+        eff_max_tokens = min(max_tokens, 2048) if "openrouter.ai" in url.lower() else max_tokens
+        eff_user = user_prompt[:9000] if _is_local_url(base_url) and len(user_prompt) > 9000 else user_prompt
         payload: Dict = {
             "model": model_name,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": eff_max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
+                {"role": "user", "content": eff_user},
             ],
         }
         if extra_payload:
@@ -90,6 +92,14 @@ class OpenAICompatibleProvider:
                 resp = _SESSION.post(url, json=payload, headers=headers, timeout=effective_timeout)
                 if resp.status_code == 200:
                     break
+                if resp.status_code == 402 and attempt < 2:
+                    m_afford = re.search(r"can only afford\s+(\d+)", resp.text or "", re.IGNORECASE)
+                    if m_afford:
+                        afforded = int(m_afford.group(1))
+                        payload["max_tokens"] = max(256, afforded - 128)
+                    else:
+                        payload["max_tokens"] = max(256, int(payload.get("max_tokens", 2048) // 2))
+                    continue
                 if _is_quota_exhausted(resp.status_code, resp.text):
                     break
                 if resp.status_code in (429, 502, 503, 504) and attempt < 2 and not _is_local_url(base_url):
@@ -142,33 +152,41 @@ class OpenAICompatibleProvider:
         if api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
         env_timeout = float(os.environ.get("ARIA_API_TIMEOUT", "180") or "180")
+        eff_max_tokens = min(max_tokens, 2048) if "openrouter.ai" in url.lower() else max_tokens
         payload = {
             "model": model_name,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": eff_max_tokens,
             "stream": True,
             "messages": messages,
         }
-        with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=env_timeout) as resp:
-            if resp.status_code != 200:
-                raise RuntimeError(f"Stream HTTP {resp.status_code}: {resp.text[:200]}")
-            resp.encoding = "utf-8"
-            for raw_bytes in resp.iter_lines(decode_unicode=False):
-                if not raw_bytes:
+        for s_attempt in range(2):
+            with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=env_timeout) as resp:
+                if resp.status_code == 402 and s_attempt == 0:
+                    err_body = resp.text[:400]
+                    m_afford = re.search(r"can only afford\s+(\d+)", err_body, re.IGNORECASE)
+                    payload["max_tokens"] = max(256, int(m_afford.group(1)) - 128) if m_afford else 1024
                     continue
-                line = raw_bytes.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                data_str = line[5:].strip()
-                if data_str == "[DONE]":
-                    break
-                try:
-                    obj = json.loads(data_str)
-                    if "response" in obj and isinstance(obj["response"], str):
-                        yield obj["response"]
-                    else:
-                        delta = (obj.get("choices") or [{}])[0].get("delta", {}).get("content", "")
-                        if delta:
-                            yield delta
-                except Exception:
-                    continue
+                if resp.status_code != 200:
+                    raise RuntimeError(f"Stream HTTP {resp.status_code}: {resp.text[:200]}")
+                resp.encoding = "utf-8"
+                for raw_bytes in resp.iter_lines(decode_unicode=False):
+                    if not raw_bytes:
+                        continue
+                    line = raw_bytes.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data_str)
+                        if "response" in obj and isinstance(obj["response"], str):
+                            yield obj["response"]
+                        else:
+                            delta = (obj.get("choices") or [{}])[0].get("delta", {}).get("content", "")
+                            if delta:
+                                yield delta
+                    except Exception:
+                        continue
+                return

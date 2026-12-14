@@ -42,6 +42,22 @@ def probe_cloudflare_api(cf_url: str, cf_key: str = "", timeout: float = 4.0) ->
     try:
         r = requests.get(f"{base_root}/health", timeout=timeout)
         latency_ms = int((time.perf_counter() - t0) * 1000)
+        if r.status_code == 404:
+            # Standard OpenAI-compatible providers (OpenRouter, Groq) expose /v1/models instead of /health
+            headers = {"Authorization": f"Bearer {cf_key.strip()}"} if cf_key and cf_key.strip() else {}
+            mr = requests.get(f"{clean}/models" if clean.endswith("/v1") else f"{clean}/v1/models", headers=headers, timeout=timeout)
+            if mr.status_code == 200:
+                mj = mr.json()
+                mc = len(mj.get("data", []))
+                return {
+                    "ok": True,
+                    "status": "READY",
+                    "detail": f"OpenAI-Compatible Online ({latency_ms}ms) | {mc} models",
+                    "latency_ms": latency_ms,
+                    "version": "OpenAI-API",
+                    "auth_ok": True,
+                    "models_count": mc,
+                }
         if r.status_code != 200:
             return {
                 "ok": False,
