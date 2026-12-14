@@ -113,6 +113,8 @@ class OpenAICompatibleProvider:
         if resp.status_code != 200:
             raise RuntimeError(f"Provider HTTP {resp.status_code}: {resp.text[:260]}")
 
+        if not resp.encoding or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
         data = resp.json()
         used_model = data.get("model") or model_name
         raw_text = (
@@ -150,10 +152,11 @@ class OpenAICompatibleProvider:
         with _SESSION.post(url, json=payload, headers=headers, stream=True, timeout=env_timeout) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(f"Stream HTTP {resp.status_code}: {resp.text[:200]}")
-            for raw_line in resp.iter_lines(decode_unicode=True):
-                if not raw_line:
+            resp.encoding = "utf-8"
+            for raw_bytes in resp.iter_lines(decode_unicode=False):
+                if not raw_bytes:
                     continue
-                line = raw_line.strip()
+                line = raw_bytes.decode("utf-8", errors="replace").strip()
                 if not line.startswith("data:"):
                     continue
                 data_str = line[5:].strip()
