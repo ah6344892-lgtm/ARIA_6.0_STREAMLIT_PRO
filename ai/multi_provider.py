@@ -20,6 +20,14 @@ _SESSION.mount("https://", _ADAPTER)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
+def _build_chat_url(base_url: str) -> str:
+    clean = (base_url or "").strip().rstrip("/")
+    if clean.endswith("/chat/completions"):
+        return clean
+    if clean.endswith("/v1"):
+        return clean + "/chat/completions"
+    return clean + "/v1/chat/completions"
+
 def _is_local_url(base_url: str) -> bool:
     try:
         host = (urlparse(base_url).hostname or "").lower()
@@ -41,7 +49,7 @@ class OpenAICompatibleProvider:
         timeout_sec: Optional[float] = None,
         extra_payload: Optional[Dict] = None,
     ) -> Tuple[str, str]:
-        url = base_url.rstrip("/") + "/chat/completions"
+        url = _build_chat_url(base_url)
         headers = {"Content-Type": "application/json"}
         if api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"
@@ -105,7 +113,7 @@ class OpenAICompatibleProvider:
         max_tokens: int = 4096,
     ):
         """Yields live text chunks from an OpenAI-compatible SSE endpoint."""
-        url = base_url.rstrip("/") + "/chat/completions"
+        url = _build_chat_url(base_url)
         headers = {"Content-Type": "application/json"}
         if api_key and api_key.strip():
             headers["Authorization"] = f"Bearer {api_key.strip()}"

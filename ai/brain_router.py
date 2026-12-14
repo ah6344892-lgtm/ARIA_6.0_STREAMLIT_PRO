@@ -28,6 +28,7 @@ class BrainRouter:
         self.fallback = fallback_manager
         self.secondary = secondary_provider
         self.logger = logger
+        self.last_cloud_error = ""
 
     def get_mode(self) -> str:
         raw = str(self.settings.get("ai_brain_mode") or "auto").strip().lower()
@@ -111,6 +112,7 @@ class BrainRouter:
         api_key = creds.get("gemini_api_key", "").strip()
         last_exc: Optional[Exception] = None
 
+        self.last_cloud_error = ""
         # 1. Cloudflare Workers AI (72B Roman Urdu + 32B Coder)
         if mode in ("auto", "cloudflare") and sec_url and sec_key:
             try:
@@ -126,6 +128,7 @@ class BrainRouter:
                 )
             except Exception as exc:
                 last_exc = exc
+                self.last_cloud_error = str(exc)[:180]
 
         # 2. Gemini API
         if mode in ("auto", "gemini") and api_key:

@@ -346,8 +346,9 @@ def _run_chat_turn(prompt_text: str):
                     )
                 )
                 model_used = f"Cloudflare Live Stream ({settings.get('secondary_llm_model', 'auto') or 'auto'})"
-            except Exception:
+            except Exception as stream_exc:
                 can_stream = False
+                st.session_state["_last_cf_err"] = str(stream_exc)[:160]
 
         if not can_stream:
             with st.spinner(f"ARIA soch rahi hai ({active_label})..."):
@@ -376,7 +377,11 @@ def _run_chat_turn(prompt_text: str):
 
             st.markdown(reply)
 
-        st.caption(f"Engine: `{model_used}`")
+        cf_err_note = getattr(client.router, "last_cloud_error", "") or st.session_state.pop("_last_cf_err", "")
+        if cf_err_note and "cloudflare" not in str(model_used).lower():
+            st.caption(f"Engine: `{model_used}` • ⚠️ Cloudflare fallback reason: `{cf_err_note}`")
+        else:
+            st.caption(f"Engine: `{model_used}`")
 
         for step in steps:
             stype = str(step.get("type", "")).lower()
@@ -842,6 +847,26 @@ elif nav_page == "⚙️ Brain & Settings":
             )
             st.success("Settings saved!")
             st.rerun()
+
+        if st.button("⚡ Test Cloudflare Worker Connection", use_container_width=True):
+            try:
+                import requests as _req
+                base = cf_url.strip().rstrip("/")
+                health_u = base[:-3] + "/health" if base.endswith("/v1") else base + "/health"
+                hr = _req.get(health_u, timeout=10)
+                st.write(f"Health `{health_u}` -> HTTP `{hr.status_code}`: `{hr.text[:180]}`")
+                test_cli = OpenAICompatibleProvider()
+                ans, mod = test_cli.generate(
+                    base_url=cf_url.strip(),
+                    api_key=cf_key.strip(),
+                    model_name=cf_model,
+                    system_prompt="Reply in 5 words in Roman Urdu.",
+                    user_prompt="Assalam-o-Alaikum, test check",
+                    timeout_sec=25.0,
+                )
+                st.success(f"✅ Cloudflare Working! ({mod}): {ans}")
+            except Exception as tex:
+                st.error(f"❌ Cloudflare Error: {tex}")
 
     with col_right:
         st.markdown("#### 📦 Built-in 1GB Brain (Server Auto-Download)")
