@@ -253,7 +253,7 @@ class LocalBrainEngine:
             if srv_bin is None:
                 raise RuntimeError("llama-server binary not found.")
             self._active_port = _find_free_port(self._server_port)
-            threads = max(2, (os.cpu_count() or 2))
+            threads = 1  # CPU-safe cap for Streamlit Cloud to prevent throttling
             cmd = [
                 str(srv_bin),
                 "-m", p_str,

@@ -354,22 +354,22 @@ def _run_chat_turn(prompt_text: str):
             except Exception as stream_exc:
                 st.session_state["_last_cf_err"] = str(stream_exc)[:160]
 
-        # Fast live stream fallback on Built-in Brain when no tools needed & Gemini key isn't set
-        if (not streamed_ok) and (not needs_tools) and b_mode in ("auto", "builtin_1gb") and not settings.get("gemini_api_key", ""):
+        # Only run local CPU brain when user explicitly chooses builtin_1gb mode
+        if (not streamed_ok) and (not needs_tools) and b_mode == "builtin_1gb":
             try:
-                lb_id = settings.get("local_brain_model", "qwen2.5-1.5b")
+                lb_id = settings.get("local_brain_model", "qwen2.5-0.5b")
                 reply = st.write_stream(
                     get_local_brain().stream_generate(
                         messages=hist_msgs,
                         model_id=lb_id,
                         temperature=0.35,
-                        max_tokens=380,
+                        max_tokens=300,
                         auto_download=True,
                     )
                 )
                 if reply:
                     streamed_ok = True
-                    model_used = f"Built-in Fast Stream ({lb_id})"
+                    model_used = f"Built-in CPU Stream ({lb_id})"
             except Exception:
                 streamed_ok = False
 
@@ -573,7 +573,7 @@ elif nav_page == "🎬 Video Studio":
     web_media = p_cfg["web_media"]
     v_title = ""
     v_ref_url = ""
-    v_fps = 24
+    v_fps = 18
     burn_caps = True
     inc_music = True
 
@@ -590,7 +590,7 @@ elif nav_page == "🎬 Video Studio":
             web_media = st.checkbox("Fetch Web Media", value=web_media)
         rc1, rc2 = st.columns([3, 1])
         v_ref_url = rc1.text_input("Reference Inspiration URL (Optional)", placeholder="https://...")
-        v_fps = rc2.selectbox("Frame Rate", [24, 30], index=0, format_func=lambda x: f"{x} FPS")
+        v_fps = rc2.selectbox("Frame Rate", [18, 24, 30], index=0, format_func=lambda x: f"{x} FPS")
 
     if st.button("🚀 Generate HD Video", type="primary", use_container_width=True):
         if not v_prompt.strip():

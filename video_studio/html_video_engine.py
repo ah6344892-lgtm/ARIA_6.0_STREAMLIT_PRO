@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 
-_RENDER_SEMAPHORE = threading.BoundedSemaphore(2)
+_RENDER_SEMAPHORE = threading.BoundedSemaphore(1)
 from typing import Callable, Dict, List, Optional, Tuple
 
 from video_studio.dynamic_theme import synthesize_dynamic_theme
@@ -682,7 +682,7 @@ def render_html_studio_video(
         if burn_captions and ass_path and os.path.exists(ass_path):
             escaped_ass = ass_path.replace("\\", "/").replace(":", "\\:")
             cmd.extend(["-vf", f"ass='{escaped_ass}'"])
-        cmd.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"])
+        cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "22", "-pix_fmt", "yuv420p"])
         if has_audio:
             cmd.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
         cmd.extend(["-movflags", "+faststart", output_mp4_path])

@@ -79,7 +79,7 @@ class BrainRouter:
         if mode in ("auto", "gemini") and creds.get("gemini_api_key"):
             return "GEMINI AI"
         if mode == "auto":
-            return "BUILT-IN 1GB BRAIN"
+            return "CLOUD API NEEDED"
         return "NO API KEY"
 
     def generate(
@@ -146,17 +146,9 @@ class BrainRouter:
             except Exception as exc:
                 last_exc = exc
 
-        # 3. Built-in 1GB Self-Downloading Brain fallback in auto mode
-        if mode == "auto":
-            user_text = extract_user_text(contents)
-            return get_local_brain().generate(
-                system_prompt=system_prompt,
-                user_prompt=user_text,
-                model_id=brain_model,
-                temperature=temperature,
-                max_tokens=min(2048, max_output_tokens),
-                auto_download=True,
-            )
+        # 3. Lightweight Cloud-first: avoid heavy CPU llama-server auto-fallback on Streamlit Cloud
+        if last_exc is not None:
+            raise last_exc
 
         if last_exc is not None:
             raise last_exc
